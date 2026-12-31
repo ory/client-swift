@@ -17,17 +17,9 @@ public protocol OryRegistrationFlow: Sendable {
 
     /// Fetches an existing registration flow by id.
     ///
-    /// Use it to continue a flow the server named — for example the replacement in
-    /// ``OryClientError/flowExpired(replacementFlowID:)``, which carries the message telling the
-    /// user the previous attempt took too long:
-    ///
-    /// ```swift
-    /// do {
-    ///     result = try await client.submitRegistrationFlow(flow, values: values, pressing: action)
-    /// } catch OryClientError.flowExpired(let replacementFlowID?) {
-    ///     flow = try await client.getRegistrationFlow(id: replacementFlowID)
-    /// }
-    /// ```
+    /// Use it to show a flow again whose ``OryFlow/id`` you kept. To continue after
+    /// ``OryClientError/flowExpired(replacementFlowID:)``, call
+    /// ``continueExpiredRegistrationFlow(replacementFlowID:options:)`` instead.
     ///
     /// - Parameter id: The flow's id.
     /// - Returns: The renderable registration ``OryFlow``.
@@ -65,5 +57,39 @@ extension OryRegistrationFlow {
     /// See ``createRegistrationFlow(options:)``.
     public func createRegistrationFlow() async throws -> OryFlow {
         try await createRegistrationFlow(options: OryRegistrationFlowOptions())
+    }
+
+    /// Continues a registration flow that expired, with the flow to show next.
+    ///
+    /// Returns the replacement the server prepared. When it named none, or that replacement is gone
+    /// as well, it creates a new flow with `options`.
+    ///
+    /// ```swift
+    /// do {
+    ///     result = try await client.submitRegistrationFlow(flow, values: values, pressing: action)
+    /// } catch OryClientError.flowExpired(let replacementFlowID) {
+    ///     flow = try await client.continueExpiredRegistrationFlow(replacementFlowID: replacementFlowID)
+    ///     values = flow.makeValues(keeping: values)
+    /// }
+    /// ```
+    ///
+    /// The replacement says in its ``OryFlow/messages`` that the previous attempt took too long. A
+    /// new flow does not: when the returned ``OryFlow/id`` is not `replacementFlowID`, show the
+    /// error's `localizedDescription` yourself.
+    ///
+    /// - Parameters:
+    ///   - replacementFlowID: The id from ``OryClientError/flowExpired(replacementFlowID:)``.
+    ///   - options: The options you created the expired flow with.
+    /// - Returns: The registration ``OryFlow`` to render next.
+    /// - Throws: An ``OryClientError`` on network or server failure.
+    public func continueExpiredRegistrationFlow(
+        replacementFlowID: String?,
+        options: OryRegistrationFlowOptions = OryRegistrationFlowOptions()
+    ) async throws -> OryFlow {
+        try await successorOfExpiredFlow(
+            replacementFlowID: replacementFlowID,
+            get: getRegistrationFlow(id:),
+            create: { try await createRegistrationFlow(options: options) }
+        )
     }
 }

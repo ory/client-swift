@@ -2,15 +2,22 @@ import Foundation
 
 /// A user-facing message returned by Ory, for example a validation error on a flow.
 ///
-/// These are localized and safe to show to users. To show your own wording instead, match
-/// on ``id`` and fill in the values from ``context``:
+/// Show ``localizedText``: the message in the app's language, safe to show to users. To show your
+/// own wording instead, match on ``id`` and fill in the values from ``context``:
 ///
 /// ```swift
-/// // 4000003: "length must be >= %d, but got %d"
+/// // 4000003: "length must be >= {min_length}, but got {actual_length}"
 /// if message.id == 4_000_003, case let .int(minimum)? = message.context["min_length"] {
 ///     label.text = String(localized: "Use at least \(minimum) characters.")
+/// } else {
+///     label.text = message.localizedText
 /// }
 /// ```
+///
+/// Printing, interpolating or `dump`-ing a message shows only its ``id`` and ``kind``. ``text`` and
+/// ``context`` are left out, because they can contain what the user typed or a secret such as a backup
+/// code. This is a guard against logging them by mistake; the properties still return them. If you want
+/// the text in a log, read ``text`` yourself.
 public struct OryUIMessage: Sendable, Hashable {
 
     /// The kind of message.
@@ -43,10 +50,84 @@ public struct OryUIMessage: Sendable, Hashable {
         public static let unknown = Kind(rawValue: "unknown")
     }
 
-    /// The Ory message ID, useful for matching specific messages programmatically.
-    public let id: Int
+    /// The identifier of an Ory message, for example `4000006` for wrong credentials.
+    ///
+    /// The id is the stable way to recognize a message; the text may change or be reworded.
+    /// Compare against the named constants, or against an integer literal for an id without a
+    /// constant:
+    ///
+    /// ```swift
+    /// if flow.messages.contains(where: { $0.id == .invalidCredentials }) {
+    ///     passwordField.shake()
+    /// }
+    /// if message.id == 4_000_003 { … }
+    /// ```
+    ///
+    /// A wrapper around `Int` rather than an enum, so an id added by a newer backend still
+    /// decodes. Keep a `default:` arm in a `switch`.
+    public struct ID: RawRepresentable, Sendable, Hashable, ExpressibleByIntegerLiteral, CustomStringConvertible {
 
-    /// The human-readable, localized message text.
+        /// The numeric id as Ory sends it.
+        public let rawValue: Int
+
+        /// Creates an id from the number Ory sends.
+        public init(rawValue: Int) {
+            self.rawValue = rawValue
+        }
+
+        /// Creates an id from an integer literal, so `message.id == 4_000_006` compiles.
+        public init(integerLiteral value: Int) {
+            self.rawValue = value
+        }
+
+        public var description: String { String(rawValue) }
+
+        /// The identifier or password is wrong (`4000006`). A login submit returns it on the
+        /// pending flow, not as an error.
+        public static let invalidCredentials: ID = 4_000_006
+
+        /// The captcha challenge was not solved (`4000038`).
+        public static let captchaFailed: ID = 4_000_038
+
+        /// The login code is wrong or was already used (`4010008`).
+        public static let loginCodeInvalidOrAlreadyUsed: ID = 4_010_008
+
+        /// The recovery code is wrong or was already used (`4060006`).
+        public static let recoveryCodeInvalidOrAlreadyUsed: ID = 4_060_006
+
+        /// The verification code is wrong or was already used (`4070006`).
+        public static let verificationCodeInvalidOrAlreadyUsed: ID = 4_070_006
+
+        /// A login code was sent to the address the user entered (`1010014`).
+        public static let loginCodeSent: ID = 1_010_014
+
+        /// A code was sent to an address of the signed-in user, for a second factor or a
+        /// re-authentication (`1010025`).
+        public static let loginCodeSentForAuthenticatedUser: ID = 1_010_025
+
+        /// A registration code was sent to the email address the user entered (`1040005`).
+        public static let registrationCodeSent: ID = 1_040_005
+
+        /// A recovery code was sent to the email address the user entered (`1060003`).
+        public static let recoveryCodeSent: ID = 1_060_003
+
+        /// A recovery code was sent to the address the message names in masked form (`1060004`).
+        /// Sent instead of ``recoveryCodeSent`` when the project lets the user choose the recovery
+        /// address. The address is `masked_address` in ``OryUIMessage/context``.
+        public static let recoveryCodeSentToMaskedAddress: ID = 1_060_004
+
+        /// A verification code was sent to the email address (`1080003`).
+        public static let verificationEmailCodeSent: ID = 1_080_003
+
+        /// A verification code was sent to the phone number (`1080004`).
+        public static let verificationPhoneCodeSent: ID = 1_080_004
+    }
+
+    /// The Ory message id, the stable way to recognize a specific message. Compare it with the
+    /// ``ID`` constants, for example `message.id == .invalidCredentials`.
+    public let id: ID
+
+    /// The message text as Ory sent it, in English. Show ``localizedText`` to users instead.
     public let text: String
 
     /// The kind of message.
@@ -57,12 +138,51 @@ public struct OryUIMessage: Sendable, Hashable {
     /// Empty when the message has no values.
     public let context: [String: OryJSONValue]
 
+    /// The message in the app's language, ready to show to users.
+    ///
+    /// The client translates every message Ory can send into the languages Ory Elements ships, and
+    /// fills in the values from ``context``: dates and times in the app's locale, lists joined for
+    /// the language, and field names such as "password" translated. It uses the language the app
+    /// runs in, never a device language the app does not support. When the client has no
+    /// translation for ``id``, for example for a message added by a newer Ory version, it returns
+    /// ``text``.
+    ///
+    /// ```swift
+    /// errorLabel.text = flow.messages.first?.localizedText
+    /// ```
+    public var localizedText: String {
+        localizedText(in: .current)
+    }
+
     /// Creates a UI message.
-    public init(id: Int, text: String, kind: Kind, context: [String: OryJSONValue] = [:]) {
+    public init(id: ID, text: String, kind: Kind, context: [String: OryJSONValue] = [:]) {
         self.id = id
         self.text = text
         self.kind = kind
         self.context = context
+    }
+
+    func localizedText(in localizer: OryLocalizer) -> String {
+        localizer.string(for: self) ?? text
+    }
+}
+
+extension OryUIMessage: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// A description of the message with only its ``id`` and ``kind``.
+    public var description: String {
+        "OryUIMessage(id: \(id), kind: \(kind))"
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror with the same values as ``description``, so `dump` and `po` do not show what
+    /// the user typed or a backup code.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["id": id, "kind": kind], displayStyle: .struct)
     }
 }
 
@@ -70,7 +190,7 @@ public struct OryUIMessage: Sendable, Hashable {
 ///
 /// Match the cases you can act on and let the rest fall through to a generic handler — for
 /// example, route to a sign-in screen on ``notAuthenticated`` or ``sessionExpired``, and show
-/// the ``OryUIMessage`` text from ``server(status:id:messages:)`` to the user.
+/// the ``OryUIMessage/localizedText`` from ``server(status:id:messages:)`` to the user.
 ///
 /// ```swift
 /// do {
@@ -78,11 +198,20 @@ public struct OryUIMessage: Sendable, Hashable {
 /// } catch OryClientError.notAuthenticated, OryClientError.sessionExpired {
 ///     presentSignIn()
 /// } catch OryClientError.server(_, _, let messages) {
-///     show(messages.map(\.text))
+///     show(messages.map(\.localizedText))
 /// } catch {
 ///     showGenericError()
 /// }
 /// ```
+///
+/// Every case has a ``errorDescription`` that is safe to show the user, in the app's language.
+///
+/// A wrong password, an invalid code or another rejected form value is not an error: the submit
+/// returns `.pending(flow)` with the reason in the flow's messages, for example
+/// ``OryUIMessage/ID/invalidCredentials``.
+///
+/// When the task that awaits a client call is cancelled while a request is in flight, the call
+/// throws `CancellationError` instead of an ``OryClientError``.
 ///
 /// - Important: New cases are added in minor releases as Ory grows new conditions. End a
 ///   `switch` that lists every case with `@unknown default:`, so a new case raises a warning
@@ -90,7 +219,7 @@ public struct OryUIMessage: Sendable, Hashable {
 ///   Conditions that only differ in *which* server rule was hit — rather than in what the app
 ///   should do — do not become cases: they arrive as ``server(status:id:messages:)`` with an
 ///   ``OryErrorID``, which is an open type precisely so an id this build has never seen still
-///   decodes.
+///   decodes. Device authentication errors grow inside ``OryDeviceAuthenticationError``.
 public enum OryClientError: Error, Sendable {
 
     /// No session is stored, so the request was not attempted. The user needs to sign in.
@@ -127,7 +256,7 @@ public enum OryClientError: Error, Sendable {
     /// ```swift
     /// } catch let OryClientError.addressVerificationRequired(verification) {
     ///     let flow = try await client.getVerificationFlow(id: verification.flowID)
-    ///     // Render it; the server has already sent a code to verification.address.
+    ///     // Render it; the server has already sent a code or a link to verification.address.
     /// }
     /// ```
     ///
@@ -137,13 +266,12 @@ public enum OryClientError: Error, Sendable {
     /// The flow expired before it was submitted (HTTP 410).
     ///
     /// Flows are short-lived, so this is routine whenever a user is interrupted mid-sign-in.
-    /// Continue with the replacement flow, or start a fresh one; the user's input is not
-    /// recoverable.
+    /// Continue with the flow's `continueExpired…Flow(replacementFlowID:options:)` method, for
+    /// example ``OryLoginFlow/continueExpiredLoginFlow(replacementFlowID:options:)``. It returns
+    /// the flow to show next. Keep what the user typed with ``OryFlow/makeValues(keeping:)``.
     ///
     /// - Parameter replacementFlowID: The flow the server already created to replace the
-    ///   expired one, when it named one. It carries the "this took too long" message, so fetch
-    ///   it with the flow's `get…Flow(id:)` method — for example
-    ///   ``OryLoginFlow/getLoginFlow(id:)`` — instead of starting from scratch.
+    ///   expired one, when it named one. It carries the "this took too long" message.
     case flowExpired(replacementFlowID: String?)
 
     /// The flow cannot continue in the app: the server asks to continue in a browser at
@@ -155,6 +283,16 @@ public enum OryClientError: Error, Sendable {
     ///
     /// - Parameter redirectURL: The page the server wants the browser to open.
     case browserLocationChangeRequired(redirectURL: URL)
+
+    /// The project protects this flow with a captcha, and the submit did not carry a solved
+    /// challenge (HTTP 400 with message ``OryUIMessage/ID/captchaFailed``).
+    ///
+    /// OryClient cannot show or solve the challenge, so retrying the same submit fails again.
+    /// Tell the user that this sign-in is not available in the app. ``OryFlow/requiresCaptcha``
+    /// reports the captcha before the user fills in the form.
+    ///
+    /// Thrown by the login, registration, recovery and verification submits.
+    case captchaRequired
 
     /// The request was rate limited (HTTP 429). Back off before retrying.
     ///
@@ -188,7 +326,8 @@ public enum OryClientError: Error, Sendable {
     /// ```
     case secondFactorRequired
 
-    /// A transport-level failure, such as no connectivity or a timeout.
+    /// A transport-level failure, such as no connectivity or a timeout. The underlying error is an
+    /// ``OryCertificatePinningError`` when the server has no public key that your app pins.
     case network(underlying: any Error & Sendable)
 
     /// The server returned an error this client does not model as its own case.
@@ -198,8 +337,8 @@ public enum OryClientError: Error, Sendable {
     ///   - id: Ory's machine-readable ``OryErrorID``, when the body carried one. This is the
     ///     stable way to tell conditions apart — match against it for anything the cases above
     ///     do not cover, for example `id == .identityDisabled`.
-    ///   - messages: User-facing text, safe to show. On a rejected form submission these are
-    ///     the validation messages.
+    ///   - messages: User-facing messages; show their ``OryUIMessage/localizedText``. On a
+    ///     rejected form submission these are the validation messages.
     case server(status: Int, id: OryErrorID?, messages: [OryUIMessage])
 
     /// The response could not be decoded into the expected shape.
@@ -208,96 +347,18 @@ public enum OryClientError: Error, Sendable {
     /// Reading or writing ``OrySessionStorage`` failed.
     case storage(underlying: any Error & Sendable)
 
-    /// This device cannot perform the requested device authentication.
+    /// A device authentication call failed: enrolling a device key, signing in or stepping up
+    /// with it, or managing it.
     ///
-    /// The Secure Enclave and App Attest are unavailable — typically because the code is
-    /// running on the Simulator, on an unsupported device, or without the App Attest
-    /// capability. Check
-    /// ``OryClientProtocol/isDeviceAuthenticationAvailable`` and
-    /// ``OryClientProtocol/availableDeviceAuthenticationMethods`` before offering device
-    /// authentication so you never reach this case at runtime.
-    case deviceAuthenticationUnavailable
-
-    /// Another device operation using the same key store is still running in this process.
+    /// ```swift
+    /// } catch OryClientError.deviceAuthentication(.cancelled) {
+    ///     // The user dismissed Face ID. Let them try again.
+    /// }
+    /// ```
     ///
-    /// This operation was rejected before reading the key, showing biometrics or sending
-    /// a request. Wait for the active operation to finish before offering a retry. This
-    /// is not an invalid PIN attempt and does not change the stored session or key.
-    case deviceAuthenticationOperationInProgress
-
-    /// The Ory project does not offer device authentication.
-    ///
-    /// The settings flow did not include a device authentication challenge, so the
-    /// method is not enabled for your project. Enable the `deviceauthn` method in the
-    /// Ory Console.
-    case deviceAuthenticationNotEnabled
-
-    /// No usable device key is enrolled on this device.
-    ///
-    /// Call ``OryClientProtocol/enrollDevice(name:protection:)`` first. Passwordless sign-in
-    /// also throws this for a key enrolled with ``OryDeviceProtection/none``, which is a
-    /// second factor only. This also happens after the
-    /// app is reinstalled, because the Secure Enclave key is destroyed on uninstall — in
-    /// that case enroll again. On the PIN paths it additionally means the stored PIN
-    /// material is unusable (its sealing key or blob is gone); enroll the PIN again.
-    case deviceAuthenticationNotEnrolled
-
-    /// This device holds a key for a different account than the one signed in.
-    ///
-    /// A device holds a key for one account at a time. Enrolling would replace the other
-    /// account's key and silently end its device sign-in, so ``OryClient`` refuses. Ask the user
-    /// whether to move device sign-in to this account; if so, call
-    /// ``OryClientProtocol/forgetDevice()`` and enroll again. Check ahead of time with
-    /// ``OryClientProtocol/deviceEnrollment(for:)``.
-    case deviceAuthenticationEnrolledForAnotherAccount
-
-    /// A Secure Enclave or App Attest operation failed at runtime, for example while
-    /// generating or attesting a key. `underlying` carries the platform error.
-    case deviceAuthenticationFailed(underlying: any Error & Sendable)
-
-    /// Biometric verification (Face ID / Touch ID / Optic ID) cannot be used on this device —
-    /// no biometric hardware, none enrolled, or biometrics are locked out.
-    ///
-    /// Check ``OryClientProtocol/availableDeviceAuthenticationMethods`` (or
-    /// ``OryClientProtocol/biometryType``) before offering biometric enrollment or sign-in so
-    /// you never reach this case at runtime. When it does occur, fall back to PIN sign-in.
-    case deviceAuthenticationBiometricsUnavailable
-
-    /// The biometrics on this device changed since biometric sign-in was set up — a face or
-    /// fingerprint was added or removed, Face ID was reset, or the passcode was removed — so
-    /// the biometric device key can no longer be used.
-    ///
-    /// This protects the user when someone who knows the device passcode enrolls their own
-    /// face or finger: the old enrollment stops working instead of accepting the new biometric.
-    /// It does not recover. Sign the user in another way (for example with their password),
-    /// then call ``OryClientProtocol/forgetDevice()`` and offer
-    /// ``OryClientProtocol/enrollDevice(name:protection:)`` with
-    /// ``OryDeviceProtection/biometrics`` again. The old credential stays
-    /// listed in ``OryClientProtocol/enrolledDevices()`` until it is removed.
-    case deviceAuthenticationBiometricsChanged
-
-    /// The user cancelled the biometric (Face ID / Touch ID / Optic ID) prompt, or chose the
-    /// fallback. Not an error to report loudly — the user simply declined; let them retry or
-    /// offer PIN sign-in instead.
-    case deviceAuthenticationCancelled
-
-    /// The server rejected the PIN proof: the PIN entered does not match the one set when
-    /// the device was enrolled.
-    ///
-    /// The PIN is never validated on the device — the Kratos server is the only PIN
-    /// oracle. Every wrong attempt counts toward the key's `pin_max_attempts`; at the
-    /// limit the server locks the key, after which this same error is returned even for
-    /// the correct PIN. Recover a locked or forgotten PIN with
-    /// ``OryClientProtocol/resetDevicePIN(newPin:)``.
-    case deviceAuthenticationInvalidPIN
-
-    /// The enrolled key is PIN-protected and the call needs its PIN, but none was provided.
-    /// The device signature alone cannot sign in or step up with a PIN key.
-    ///
-    /// Prompt the user for their PIN and pass it to
-    /// ``OryClientProtocol/loginWithDevice(pin:)`` or
-    /// ``OryClientProtocol/authenticateWithDevice(pin:)``.
-    case deviceAuthenticationPINRequired
+    /// - Parameter error: Why it failed. See ``OryDeviceAuthenticationError`` for what to do
+    ///   about each case.
+    case deviceAuthentication(OryDeviceAuthenticationError)
 
     /// The PIN breaks the client's ``OryPINPolicy``, so it was not enrolled or set.
     ///
@@ -326,70 +387,61 @@ struct UnderlyingError: Error, Sendable, LocalizedError {
 
 extension OryClientError: LocalizedError {
 
-    // TODO: - Use localized strings
+    /// A one-sentence description that is safe to show the user, for example in an alert, in
+    /// the app's language.
+    ///
+    /// For ``server(status:id:messages:)`` it is the ``OryUIMessage/localizedText`` of the first
+    /// server message. The client uses the language the app runs in, never a device language the
+    /// app does not support. Read it through `localizedDescription`.
     public var errorDescription: String? {
+        description(in: .current)
+    }
+
+    func description(in localizer: OryLocalizer) -> String {
         switch self {
         case .notAuthenticated:
-            return "You are not signed in."
+            return localizer.text("client.error.not_authenticated")
         case .sessionExpired:
-            return "Your session has expired. Please sign in again."
+            return localizer.text("client.error.session_expired")
         case .secondFactorRequired:
-            return "Please verify with your second factor to continue."
+            return localizer.text("client.error.second_factor_required")
         case .reauthenticationRequired:
-            return "Please confirm it's you to continue."
+            return localizer.text("client.error.reauthentication_required")
         case .secondFactorEnrollmentRequired:
-            return "Please set up a second factor to continue."
+            return localizer.text("client.error.second_factor_enrollment_required")
         case .addressVerificationRequired:
-            return "Please verify your email address or phone number before signing in."
+            return localizer.text("client.error.address_verification_required")
         case .flowExpired:
-            return "This took too long. Please start again."
+            return localizer.text("client.error.flow_expired")
         case .browserLocationChangeRequired:
-            return "This sign-in method needs to continue in a browser."
+            return localizer.text("client.error.browser_location_change_required")
+        case .captchaRequired:
+            return localizer.text("client.error.captcha_required")
         case .rateLimited:
-            return "Too many attempts. Please wait a moment and try again."
+            return localizer.text("client.error.rate_limited")
         case let .network(underlying):
-            return "A network error occurred: \(underlying.localizedDescription)"
+            return localizer.text("client.error.network_details", ["details": .text(underlying.localizedDescription)])
         case let .server(status, _, messages):
-            if let text = messages.first?.text {
-                return text
+            if let message = messages.first {
+                return message.localizedText(in: localizer)
             }
-            return "The server returned an error (status \(status))."
+            return localizer.text("client.error.server_status", ["status": .text(String(status))])
         case let .unexpectedResponse(underlying):
-            return "The server response could not be read: \(underlying.localizedDescription)"
+            return localizer.text("client.error.unexpected_response_details", ["details": .text(underlying.localizedDescription)])
         case let .storage(underlying):
-            return "Secure storage could not be accessed: \(underlying.localizedDescription)"
-        case .deviceAuthenticationUnavailable:
-            return "Device authentication is not available on this device."
-        case .deviceAuthenticationOperationInProgress:
-            return "Another device operation is in progress. Please wait for it to finish and try again."
-        case .deviceAuthenticationNotEnabled:
-            return "Device authentication is not enabled for this Ory project."
-        case .deviceAuthenticationNotEnrolled:
-            return "No device is enrolled for device authentication on this device."
-        case .deviceAuthenticationEnrolledForAnotherAccount:
-            return "This device is set up for another account."
-        case let .deviceAuthenticationFailed(underlying):
-            return "Device authentication failed: \(underlying.localizedDescription)"
-        case .deviceAuthenticationBiometricsUnavailable:
-            return "Face ID or Touch ID is not available on this device."
-        case .deviceAuthenticationBiometricsChanged:
-            return "Face ID or Touch ID changed on this device. Sign in another way, then set up biometric sign-in again."
-        case .deviceAuthenticationCancelled:
-            return "Verification was cancelled."
-        case .deviceAuthenticationInvalidPIN:
-            return "That PIN is incorrect. Please try again."
-        case .deviceAuthenticationPINRequired:
-            return "Enter your PIN to verify this device."
+            return localizer.text("client.error.storage_details", ["details": .text(underlying.localizedDescription)])
+        case let .deviceAuthentication(error):
+            return error.description(in: localizer)
         case let .pinPolicyViolation(violation):
             switch violation {
             case let .tooShort(minimumLength):
-                return "Use a PIN with at least \(minimumLength) characters."
+                return localizer.text("client.pin.too_short", ["minimum_length": .integer(minimumLength)])
             case let .tooLong(maximumLength):
-                return "Use a PIN with at most \(maximumLength) characters."
+                return localizer.text("client.pin.too_long", ["maximum_length": .integer(maximumLength)])
             case .repeatedCharacter:
-                return "Use a PIN that does not repeat one character."
+                return localizer.text("client.pin.repeated_character")
             case .sequentialDigits:
-                return "Use a PIN that is not a run of consecutive digits."
+                return localizer.text("client.pin.sequential_digits")
             case let .custom(message):
                 return message
             }
@@ -419,6 +471,8 @@ extension OryClientError: Equatable {
             if case let .flowExpired(other) = rhs { return replacementFlowID == other }
         case let .browserLocationChangeRequired(redirectURL):
             if case let .browserLocationChangeRequired(other) = rhs { return redirectURL == other }
+        case .captchaRequired:
+            if case .captchaRequired = rhs { return true }
         case let .rateLimited(retryAfter):
             if case let .rateLimited(other) = rhs { return retryAfter == other }
         case .secondFactorRequired:
@@ -433,35 +487,15 @@ extension OryClientError: Equatable {
             if case let .unexpectedResponse(other) = rhs { return isSameError(underlying, other) }
         case let .storage(underlying):
             if case let .storage(other) = rhs { return isSameError(underlying, other) }
-        case .deviceAuthenticationUnavailable:
-            if case .deviceAuthenticationUnavailable = rhs { return true }
-        case .deviceAuthenticationOperationInProgress:
-            if case .deviceAuthenticationOperationInProgress = rhs { return true }
-        case .deviceAuthenticationNotEnabled:
-            if case .deviceAuthenticationNotEnabled = rhs { return true }
-        case .deviceAuthenticationNotEnrolled:
-            if case .deviceAuthenticationNotEnrolled = rhs { return true }
-        case .deviceAuthenticationEnrolledForAnotherAccount:
-            if case .deviceAuthenticationEnrolledForAnotherAccount = rhs { return true }
-        case let .deviceAuthenticationFailed(underlying):
-            if case let .deviceAuthenticationFailed(other) = rhs { return isSameError(underlying, other) }
-        case .deviceAuthenticationBiometricsUnavailable:
-            if case .deviceAuthenticationBiometricsUnavailable = rhs { return true }
-        case .deviceAuthenticationBiometricsChanged:
-            if case .deviceAuthenticationBiometricsChanged = rhs { return true }
-        case .deviceAuthenticationCancelled:
-            if case .deviceAuthenticationCancelled = rhs { return true }
-        case .deviceAuthenticationInvalidPIN:
-            if case .deviceAuthenticationInvalidPIN = rhs { return true }
-        case .deviceAuthenticationPINRequired:
-            if case .deviceAuthenticationPINRequired = rhs { return true }
+        case let .deviceAuthentication(error):
+            if case let .deviceAuthentication(other) = rhs { return error == other }
         case let .pinPolicyViolation(violation):
             if case let .pinPolicyViolation(other) = rhs { return violation == other }
         }
         return false
     }
 
-    private static func isSameError(_ lhs: any Error, _ rhs: any Error) -> Bool {
+    static func isSameError(_ lhs: any Error, _ rhs: any Error) -> Bool {
         let (lhs, rhs) = (lhs as NSError, rhs as NSError)
         return lhs.domain == rhs.domain && lhs.code == rhs.code
     }

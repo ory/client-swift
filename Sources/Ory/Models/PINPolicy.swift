@@ -13,6 +13,11 @@
 /// - repeats one character, such as `0000` or `aaaa`,
 /// - is a run of consecutive digits, such as `1234` or `9876`.
 ///
+/// A PIN is the same PIN on every keyboard: every policy gets the decimal digits of any script as
+/// `0` to `9`, so `٢٥٨٠` is checked as `2580`. All other characters stay as typed, also other
+/// numbers, such as `²` or `四`. An empty PIN is always too short, also when your own policy
+/// accepts it.
+///
 /// Set your own policy in ``OryClientConfiguration/pinPolicy``.
 /// It replaces the default entirely, so check ``default`` inside it to keep the default rules:
 ///
@@ -20,7 +25,10 @@
 /// let sixDigits = OryPINPolicy { pin in
 ///     if let violation = OryPINPolicy.default.violation(for: pin) { return violation }
 ///     guard pin.count >= 6 else { return .tooShort(minimumLength: 6) }
-///     return pin.allSatisfy(\.isNumber) ? nil : .custom(message: String(localized: "Use digits only."))
+///     guard pin.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+///         return .custom(message: String(localized: "Use digits only."))
+///     }
+///     return nil
 /// }
 /// let configuration = OryClientConfiguration(projectURL: projectURL, pinPolicy: sixDigits)
 /// ```
@@ -32,7 +40,9 @@ public struct OryPINPolicy: Sendable {
     /// Why a PIN does not follow the policy.
     public enum Violation: Sendable, Hashable {
 
-        /// The PIN has fewer characters than `minimumLength`. An empty PIN is too short.
+        /// The PIN has fewer characters than `minimumLength`.
+        ///
+        /// An empty PIN is always too short. When your own policy accepts it, `minimumLength` is 1.
         case tooShort(minimumLength: Int)
 
         /// The PIN has more characters than `maximumLength`.
@@ -58,17 +68,19 @@ public struct OryPINPolicy: Sendable {
     /// inside it to keep the default rules and add your own.
     ///
     /// - Parameter check: Returns the violation for a PIN that breaks the rule, or `nil` for a
-    ///   valid PIN. Keep it fast: it can run on every change of a PIN field.
+    ///   valid PIN. It gets the digits of every script as `0` to `9`. Keep it fast: it can run on
+    ///   every change of a PIN field.
     public init(_ check: @escaping @Sendable (_ pin: String) -> Violation?) {
         self.check = check
     }
 
     /// Checks a PIN against the policy.
     ///
-    /// - Parameter pin: The PIN the user entered.
-    /// - Returns: The violation, or `nil` when the PIN follows the policy.
+    /// - Parameter pin: The PIN as the user typed it, with the digits of any script.
+    /// - Returns: The violation, or `nil` when the PIN follows the policy. An empty PIN always
+    ///   returns a violation: ``Violation/tooShort(minimumLength:)`` when your own policy accepts it.
     public func violation(for pin: String) -> Violation? {
-        check(pin)
+        check(pin.withASCIIDigits) ?? (pin.isEmpty ? .tooShort(minimumLength: 1) : nil)
     }
 
     /// The fewest characters the ``default`` policy accepts.

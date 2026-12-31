@@ -70,8 +70,10 @@ struct EquatableModelsTests {
         #expect(OryRecoveryResult(settings: OrySettingsHandle(flowID: "s-1")) == OryRecoveryResult(settings: OrySettingsHandle(flowID: "s-1")))
         #expect(OryRecoveryResult(settings: OrySettingsHandle(flowID: "s-1")) != OryRecoveryResult(settings: nil))
 
-        #expect(OrySettingsResult(identity: identity) == OrySettingsResult(identity: identity))
-        #expect(OrySettingsResult(identity: identity) != OrySettingsResult(identity: identity, verification: verification))
+        let settings = OrySettingsResult(identity: identity, changedMethod: .profile)
+        #expect(settings == OrySettingsResult(identity: identity, changedMethod: .profile))
+        #expect(settings != OrySettingsResult(identity: identity, changedMethod: .password))
+        #expect(settings != OrySettingsResult(identity: identity, changedMethod: .profile, verification: verification))
 
         #expect(OryVerificationResult() == OryVerificationResult())
         #expect(Set([OryLoginResult(session: session), OryLoginResult(session: session)]).count == 1)
@@ -95,8 +97,8 @@ struct EquatableModelsTests {
     func errorsWithoutValues() {
         #expect(OryClientError.sessionExpired == .sessionExpired)
         #expect(OryClientError.sessionExpired != .notAuthenticated)
-        #expect(OryClientError.deviceAuthenticationInvalidPIN == .deviceAuthenticationInvalidPIN)
-        #expect(OryClientError.deviceAuthenticationInvalidPIN != .deviceAuthenticationPINRequired)
+        #expect(OryClientError.deviceAuthentication(.invalidPIN) == .deviceAuthentication(.invalidPIN))
+        #expect(OryClientError.deviceAuthentication(.invalidPIN) != .deviceAuthentication(.pinRequired))
     }
 
     @Test("Given errors with values, when they are compared, then the values decide")
@@ -118,7 +120,11 @@ struct EquatableModelsTests {
         #expect(OryClientError.network(underlying: URLError(.timedOut)) == .network(underlying: URLError(.timedOut)))
         #expect(OryClientError.network(underlying: URLError(.timedOut)) != .network(underlying: URLError(.notConnectedToInternet)))
         #expect(OryClientError.network(underlying: URLError(.timedOut)) != .storage(underlying: URLError(.timedOut)))
-        #expect(OryClientError.deviceAuthenticationFailed(underlying: CocoaError(.fileNoSuchFile))
-            == .deviceAuthenticationFailed(underlying: CocoaError(.fileNoSuchFile)))
+        #expect(OryClientError.deviceAuthentication(.failed(underlying: CocoaError(.fileNoSuchFile)))
+            == .deviceAuthentication(.failed(underlying: CocoaError(.fileNoSuchFile))))
+        #expect(OryClientError.deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying: .network(underlying: URLError(.timedOut))))
+            == .deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying: .network(underlying: URLError(.timedOut)))))
+        #expect(OryClientError.deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying: .notAuthenticated))
+            != .deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying: .sessionExpired)))
     }
 }

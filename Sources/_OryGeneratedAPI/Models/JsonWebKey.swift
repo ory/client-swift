@@ -12,92 +12,75 @@ public typealias JsonWebKey = OrySDKAPI.JsonWebKey
 
 extension OrySDKAPI {
 
+/** A JSON Web Key (RFC 7517). Besides the members below, a key carries members for its key material, which depend on its key type:  | Member | Key type | Description | |---|---|---| | &#x60;crv&#x60; | &#x60;EC&#x60;, &#x60;OKP&#x60; | The curve: &#x60;P-256&#x60;, &#x60;P-384&#x60;, or &#x60;P-521&#x60; for &#x60;EC&#x60;, and &#x60;Ed25519&#x60; for &#x60;OKP&#x60;. | | &#x60;x&#x60; | &#x60;EC&#x60;, &#x60;OKP&#x60; | The x coordinate of an EC public key, or the public key of an OKP key. | | &#x60;y&#x60; | &#x60;EC&#x60; | The y coordinate of an EC public key. | | &#x60;n&#x60;, &#x60;e&#x60; | &#x60;RSA&#x60; | The modulus and the exponent of an RSA public key. | | &#x60;d&#x60; | &#x60;RSA&#x60;, &#x60;EC&#x60;, &#x60;OKP&#x60; | The private exponent of an RSA key, or the private key of an EC or OKP key. | | &#x60;p&#x60;, &#x60;q&#x60; | &#x60;RSA&#x60; | The prime factors of an RSA private key. | | &#x60;dp&#x60;, &#x60;dq&#x60;, &#x60;qi&#x60; | &#x60;RSA&#x60; | The CRT exponents and the CRT coefficient of an RSA private key. | | &#x60;k&#x60; | &#x60;oct&#x60; | The secret of a symmetric key. | | &#x60;pub&#x60; | &#x60;AKP&#x60; | The public key of an ML-DSA key (RFC 9964). | | &#x60;priv&#x60; | &#x60;AKP&#x60; | The private seed of an ML-DSA key (RFC 9964). | | &#x60;x5c&#x60; | Any | The X.509 certificate chain of the key. The first certificate contains the key. | | &#x60;x5u&#x60; | Any | The URL of the X.509 certificate chain of the key. | | &#x60;x5t&#x60;, &#x60;x5t#S256&#x60; | Any | The SHA-1 and the SHA-256 thumbprint of the X.509 certificate of the key. |  The values are base64url-encoded, except &#x60;x5u&#x60;, and &#x60;x5c&#x60;, whose DER certificates use standard base64. Private members appear only in private keys. */
 public struct JsonWebKey: Sendable, Codable, Hashable {
 
-    /** The \"alg\" (algorithm) parameter identifies the algorithm intended for use with the key.  The values used should either be registered in the IANA \"JSON Web Signature and Encryption Algorithms\" registry established by [JWA] or be a value that contains a Collision- Resistant Name. */
-    public var alg: String
-    public var crv: String?
-    public var d: String?
-    public var dp: String?
-    public var dq: String?
-    public var e: String?
-    public var k: String?
-    /** The \"kid\" (key ID) parameter is used to match a specific key.  This is used, for instance, to choose among a set of keys within a JWK Set during key rollover.  The structure of the \"kid\" value is unspecified.  When \"kid\" values are used within a JWK Set, different keys within the JWK Set SHOULD use distinct \"kid\" values.  (One example in which different keys might use the same \"kid\" value is if they have different \"kty\" (key type) values but are considered to be equivalent alternatives by the application using them.)  The \"kid\" value is a case-sensitive string. */
-    public var kid: String
-    /** The \"kty\" (key type) parameter identifies the cryptographic algorithm family used with the key, such as \"RSA\" or \"EC\". \"kty\" values should either be registered in the IANA \"JSON Web Key Types\" registry established by [JWA] or be a value that contains a Collision- Resistant Name.  The \"kty\" value is a case-sensitive string. */
+    /** The algorithm that the key is used with, such as `RS256` or `ES256`. */
+    public var alg: String?
+    /** The key ID. A JWT names the key that signed it in its `kid` header, so that the verifier picks the right key from a key set, for example while keys rotate. */
+    public var kid: String?
+    /** The key type: `RSA`, `EC`, `OKP` for EdDSA, `AKP` for ML-DSA, or `oct` for symmetric keys. The value is case-sensitive. */
     public var kty: String
-    public var n: String?
-    public var p: String?
-    public var q: String?
-    public var qi: String?
-    /** Use (\"public key use\") identifies the intended use of the public key. The \"use\" parameter is employed to indicate whether a public key is used for encrypting data or verifying the signature on data. Values are commonly \"sig\" (signature) or \"enc\" (encryption). */
-    public var use: String
-    public var x: String?
-    /** The \"x5c\" (X.509 certificate chain) parameter contains a chain of one or more PKIX certificates [RFC5280].  The certificate chain is represented as a JSON array of certificate value strings.  Each string in the array is a base64-encoded (Section 4 of [RFC4648] -- not base64url-encoded) DER [ITU.X690.1994] PKIX certificate value. The PKIX certificate containing the key value MUST be the first certificate. */
-    public var x5c: [String]?
-    public var y: String?
+    /** What the key is for: `sig` to sign data and verify signatures, or `enc` to encrypt data. */
+    public var use: String?
 
-    public init(alg: String, crv: String? = nil, d: String? = nil, dp: String? = nil, dq: String? = nil, e: String? = nil, k: String? = nil, kid: String, kty: String, n: String? = nil, p: String? = nil, q: String? = nil, qi: String? = nil, use: String, x: String? = nil, x5c: [String]? = nil, y: String? = nil) {
+    public init(alg: String? = nil, kid: String? = nil, kty: String, use: String? = nil) {
         self.alg = alg
-        self.crv = crv
-        self.d = d
-        self.dp = dp
-        self.dq = dq
-        self.e = e
-        self.k = k
         self.kid = kid
         self.kty = kty
-        self.n = n
-        self.p = p
-        self.q = q
-        self.qi = qi
         self.use = use
-        self.x = x
-        self.x5c = x5c
-        self.y = y
     }
 
     public enum CodingKeys: String, CodingKey, CaseIterable {
         case alg
-        case crv
-        case d
-        case dp
-        case dq
-        case e
-        case k
         case kid
         case kty
-        case n
-        case p
-        case q
-        case qi
         case use
-        case x
-        case x5c
-        case y
+    }
+
+    public var additionalProperties: [String: JSONValue] = [:]
+
+    public subscript(key: String) -> JSONValue? {
+        get {
+            if let value = additionalProperties[key] {
+                return value
+            }
+            return nil
+        }
+
+        set {
+            additionalProperties[key] = newValue
+        }
     }
 
     // Encodable protocol methods
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(alg, forKey: .alg)
-        try container.encodeIfPresent(crv, forKey: .crv)
-        try container.encodeIfPresent(d, forKey: .d)
-        try container.encodeIfPresent(dp, forKey: .dp)
-        try container.encodeIfPresent(dq, forKey: .dq)
-        try container.encodeIfPresent(e, forKey: .e)
-        try container.encodeIfPresent(k, forKey: .k)
-        try container.encode(kid, forKey: .kid)
+        try container.encodeIfPresent(alg, forKey: .alg)
+        try container.encodeIfPresent(kid, forKey: .kid)
         try container.encode(kty, forKey: .kty)
-        try container.encodeIfPresent(n, forKey: .n)
-        try container.encodeIfPresent(p, forKey: .p)
-        try container.encodeIfPresent(q, forKey: .q)
-        try container.encodeIfPresent(qi, forKey: .qi)
-        try container.encode(use, forKey: .use)
-        try container.encodeIfPresent(x, forKey: .x)
-        try container.encodeIfPresent(x5c, forKey: .x5c)
-        try container.encodeIfPresent(y, forKey: .y)
+        try container.encodeIfPresent(use, forKey: .use)
+        var additionalPropertiesContainer = encoder.container(keyedBy: String.self)
+        try additionalPropertiesContainer.encodeMap(additionalProperties)
+    }
+
+    // Decodable protocol methods
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        alg = try container.decodeIfPresent(String.self, forKey: .alg)
+        kid = try container.decodeIfPresent(String.self, forKey: .kid)
+        kty = try container.decode(String.self, forKey: .kty)
+        use = try container.decodeIfPresent(String.self, forKey: .use)
+        var nonAdditionalPropertyKeys = Set<String>()
+        nonAdditionalPropertyKeys.insert("alg")
+        nonAdditionalPropertyKeys.insert("kid")
+        nonAdditionalPropertyKeys.insert("kty")
+        nonAdditionalPropertyKeys.insert("use")
+        let additionalPropertiesContainer = try decoder.container(keyedBy: String.self)
+        additionalProperties = try additionalPropertiesContainer.decodeMap(JSONValue.self, excludedKeys: nonAdditionalPropertyKeys)
     }
 }
 

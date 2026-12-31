@@ -15,11 +15,6 @@ extension OrySDKAPI {
 /** InputAttributes represents the attributes of an input node */
 public struct UiNodeInputAttributes: Sendable, Codable, Hashable {
 
-    public enum Inputmode: String, Sendable, Codable, CaseIterable, CaseIterableDefaultsLast {
-        case numeric = "numeric"
-        case text = "text"
-        case unknownDefaultOpenApi = "unknown_default_open_api"
-    }
     public enum NodeType: String, Sendable, Codable, CaseIterable, CaseIterableDefaultsLast {
         case input = "input"
         case unknownDefaultOpenApi = "unknown_default_open_api"
@@ -47,7 +42,7 @@ public struct UiNodeInputAttributes: Sendable, Codable, Hashable {
     /** Sets the input's disabled field to true or false. */
     public var disabled: Bool
     /** The inputmode attribute for the input, which hints at the virtual keyboard to show. numeric InputAttributeInputModeNumeric text InputAttributeInputModeText */
-    public var inputmode: Inputmode?
+    public var inputmode: String?
     public var label: UiText?
     /** MaxLength may contain the input's maximum length. */
     public var maxlength: Int64?
@@ -74,7 +69,7 @@ public struct UiNodeInputAttributes: Sendable, Codable, Hashable {
     /** The input's value. */
     public var value: JSONValue?
 
-    public init(autocomplete: String? = nil, disabled: Bool, inputmode: Inputmode? = nil, label: UiText? = nil, maxlength: Int64? = nil, name: String, nodeType: NodeType, onclick: String? = nil, onclickTrigger: OnclickTrigger? = nil, onload: String? = nil, onloadTrigger: OnloadTrigger? = nil, options: [UiNodeInputAttributesOption]? = nil, pattern: String? = nil, _required: Bool? = nil, type: String, value: JSONValue? = nil) {
+    public init(autocomplete: String? = nil, disabled: Bool, inputmode: String? = nil, label: UiText? = nil, maxlength: Int64? = nil, name: String, nodeType: NodeType, onclick: String? = nil, onclickTrigger: OnclickTrigger? = nil, onload: String? = nil, onloadTrigger: OnloadTrigger? = nil, options: [UiNodeInputAttributesOption]? = nil, pattern: String? = nil, _required: Bool? = nil, type: String, value: JSONValue? = nil) {
         self.autocomplete = autocomplete
         self.disabled = disabled
         self.inputmode = inputmode
@@ -139,7 +134,6 @@ public struct UiNodeInputAttributes: Sendable, Codable, Hashable {
 
 extension OrySDKAPI.UiNodeInputAttributes: UnknownCaseCheckable {
     public var containsUnknownDefaultOpenApiCase: Bool {
-        if inputmode == .unknownDefaultOpenApi { return true }
         if nodeType == .unknownDefaultOpenApi { return true }
         if onclickTrigger == .unknownDefaultOpenApi { return true }
         if onloadTrigger == .unknownDefaultOpenApi { return true }

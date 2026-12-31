@@ -3,9 +3,9 @@ import Foundation
 /// Listing the identity's enrolled devices, and removing or resetting a key.
 ///
 /// `OryClient` rejects overlapping device mutations and key-based authentication sharing a scope with
-/// ``OryClientError/deviceAuthenticationOperationInProgress``. Offer a retry after the
+/// ``OryDeviceAuthenticationError/operationInProgress``. Offer a retry after the
 /// active operation finishes; the rejected call has no side effects.
-/// Device listing remains a read-only snapshot and can run during an active operation.
+/// Device listing can run during an active operation; it then leaves this device's key alone.
 public protocol OryDeviceManagement: Sendable {
 
     /// Lists every device enrolled for device authentication on the signed-in identity.
@@ -24,6 +24,13 @@ public protocol OryDeviceManagement: Sendable {
     /// Offer it alongside ``removeDevice(_:)``: an identity is capped at 30 enrolled keys, and
     /// reinstalling the app leaves the old key behind on the server, so a long-lived account
     /// accumulates entries only the user can clean up.
+    ///
+    /// When the list does not contain the key stored on this device for the signed-in account,
+    /// for example because the user removed this device on another one, the key can never sign
+    /// again and the client forgets it. Read ``OryDeviceEnrollment/deviceEnrollment()`` after
+    /// this call, not before, so the screen offers enrollment instead of a key that is gone. A
+    /// key of another account, a failed listing, and a listing without device authentication
+    /// leave the key alone, and so does a device operation that runs at the same time.
     ///
     /// - Returns: The enrolled devices, in the order the server lists them. Empty when the
     ///   identity has none.
@@ -64,8 +71,8 @@ public protocol OryDeviceManagement: Sendable {
     /// // The device is no longer a second factor.
     /// ```
     ///
-    /// - Throws: ``OryClientError/deviceAuthenticationNotEnrolled`` if this device has no
-    ///   enrolled key, ``OryClientError/deviceAuthenticationUnavailable`` on the Simulator
+    /// - Throws: ``OryDeviceAuthenticationError/notEnrolled`` if this device has no
+    ///   enrolled key, ``OryDeviceAuthenticationError/unavailable`` on the Simulator
     ///   or an unsupported device, ``OryClientError/notAuthenticated`` if no user is
     ///   signed in, or another ``OryClientError`` on signing, network, or server failure.
     func removeDevice() async throws
@@ -83,7 +90,7 @@ public protocol OryDeviceManagement: Sendable {
     /// A device holds a key for one account at a time. When another account signs in on a
     /// device set up by someone else, ``OryDeviceEnrollment/deviceEnrollment(for:)`` reports
     /// ``OryDeviceEnrollmentState/enrolledForAnotherAccount`` and enrolling throws
-    /// ``OryClientError/deviceAuthenticationEnrolledForAnotherAccount``. Ask the user before
+    /// ``OryDeviceAuthenticationError/enrolledForAnotherAccount``. Ask the user before
     /// calling this method: it ends device sign-in for the previous account on this device.
     ///
     /// - Throws: ``OryClientError/storage(underlying:)`` if the store cannot be cleared.
@@ -116,7 +123,7 @@ public protocol OryDeviceManagement: Sendable {
     /// } catch OryClientError.secondFactorRequired {
     ///     // The key still works, so the project requires a second factor to change settings.
     ///     // Ask for the current PIN and step up, or offer another factor.
-    /// } catch OryClientError.deviceAuthenticationNotEnrolled {
+    /// } catch OryClientError.deviceAuthentication(.notEnrolled) {
     ///     // This device has no PIN key to reset.
     /// }
     /// ```
@@ -128,8 +135,8 @@ public protocol OryDeviceManagement: Sendable {
     ///   ``OryPINPolicy``, ``OryClientError/secondFactorRequired`` if the project requires a higher
     ///   assurance level than this session has, ``OryClientError/reauthenticationRequired`` if
     ///   the session is valid but older than the project's privileged window (15 minutes on Ory
-    ///   Network), ``OryClientError/deviceAuthenticationNotEnrolled`` if this device has no PIN
-    ///   key, ``OryClientError/deviceAuthenticationUnavailable`` on the Simulator or an
+    ///   Network), ``OryDeviceAuthenticationError/notEnrolled`` if this device has no PIN
+    ///   key, ``OryDeviceAuthenticationError/unavailable`` on the Simulator or an
     ///   unsupported device, ``OryClientError/notAuthenticated`` without a session, or another
     ///   ``OryClientError`` on signing, network, or server failure.
     func resetDevicePIN(newPin: String) async throws

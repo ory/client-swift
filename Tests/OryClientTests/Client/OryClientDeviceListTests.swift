@@ -25,12 +25,13 @@ struct OryClientDeviceListTests {
 
     private func makeClient(
         records: [DeviceKeyRecord],
-        storedKeyID: String? = nil
+        storedKeyID: String? = nil,
+        frontend: FakeFrontendRepository? = nil
     ) -> (OryClient, FakeFrontendRepository, InMemoryDeviceKeyStore) {
         let keyStore = storedKeyID.map {
             InMemoryDeviceKeyStore(initial: OryStoredDeviceKey(clientKeyID: $0, localKeyID: "apple", userVerification: .pin, identityID: "identity-1"))
         } ?? InMemoryDeviceKeyStore()
-        let frontend = FakeFrontendRepository(deviceKeyRecords: records)
+        let frontend = frontend ?? FakeFrontendRepository(deviceKeyRecords: records)
         let client = OryClient(
             storage: InMemorySessionStorage(initialToken: "ory_st"),
             frontend: frontend,
@@ -162,6 +163,138 @@ struct OryClientDeviceListTests {
 
         // And the local key survives a refused removal.
         #expect(await keyStore.stored != nil)
+    }
+
+    // MARK: - Reconciling this device's key
+
+    @Test("a list without this device's key forgets the key", arguments: [[], ["other"]] as [[String]])
+    func listWithoutLocalKeyForgetsIt(listed: [String]) async throws {
+        // Given a key on this device that the account no longer has, for example after it was
+        // removed on another device
+        let (client, _, keyStore) = makeClient(records: listed.map { record(id: $0) }, storedKeyID: "mine")
+
+        // When the devices are listed
+        let devices = try await client.enrolledDevices()
+
+        // Then the key that can never sign again is forgotten
+        #expect(devices.map(\.clientKeyID) == listed)
+        #expect(devices.allSatisfy { !$0.isCurrentDevice })
+        #expect(await keyStore.stored == nil)
+        #expect(try await client.deviceEnrollment() == .notEnrolled)
+    }
+
+    @Test("a list with this device's key keeps the key")
+    func listWithLocalKeyKeepsIt() async throws {
+        let (client, _, keyStore) = makeClient(records: [record(id: "other"), record(id: "mine")], storedKeyID: "mine")
+
+        _ = try await client.enrolledDevices()
+
+        #expect(await keyStore.stored?.clientKeyID == "mine")
+        #expect(await keyStore.clearCallCount == 0)
+    }
+
+    @Test("a failed list keeps the key")
+    func failedListKeepsKey() async throws {
+        let frontend = FakeFrontendRepository(removalFlow: .failure(.network(underlying: UnderlyingError(URLError(.timedOut)))))
+        let (client, _, keyStore) = makeClient(records: [], storedKeyID: "mine", frontend: frontend)
+
+        await #expect(throws: OryClientError.self) {
+            _ = try await client.enrolledDevices()
+        }
+
+        #expect(await keyStore.stored?.clientKeyID == "mine")
+    }
+
+    @Test("another account's list keeps this device's key")
+    func otherAccountsListKeepsKey() async throws {
+        // Given a key of identity-1 while identity-2 is signed in
+        let frontend = FakeFrontendRepository(deviceKeyRecords: [record(id: "theirs")], deviceListIdentityID: "identity-2")
+        let (client, _, keyStore) = makeClient(records: [], storedKeyID: "mine", frontend: frontend)
+
+        _ = try await client.enrolledDevices()
+
+        #expect(await keyStore.stored?.clientKeyID == "mine")
+    }
+
+    @Test("a list from a flow without device authentication keeps the key")
+    func listWithoutDeviceAuthnKeepsKey() async throws {
+        let frontend = FakeFrontendRepository(deviceKeyRecords: [], listsDeviceKeyIDs: false)
+        let (client, _, keyStore) = makeClient(records: [], storedKeyID: "mine", frontend: frontend)
+
+        _ = try await client.enrolledDevices()
+
+        #expect(await keyStore.stored?.clientKeyID == "mine")
+    }
+
+    @Test("a key enrolled while the list loads is kept")
+    func enrollmentDuringListKeepsReplacement() async throws {
+        // Given a list fetched before a new enrollment replaced this device's key
+        let keyStore = InMemoryDeviceKeyStore(
+            initial: OryStoredDeviceKey(clientKeyID: "old", localKeyID: "apple", userVerification: .none, identityID: "identity-1")
+        )
+        let replacement = OryStoredDeviceKey(clientKeyID: "new", localKeyID: "apple-2", userVerification: .none, identityID: "identity-1")
+        let frontend = FakeFrontendRepository(
+            deviceKeyRecords: [record(id: "other")],
+            duringDeviceList: { try await keyStore.store(replacement) }
+        )
+        let client = OryClient(
+            storage: InMemorySessionStorage(initialToken: "ory_st"),
+            frontend: frontend,
+            deviceAuthn: frontend,
+            deviceKeyStore: keyStore
+        )
+
+        // When
+        _ = try await client.enrolledDevices()
+
+        // Then the replacement, which the list could not know about, stays
+        #expect(await keyStore.stored == replacement)
+    }
+
+    @Test("a key enrolled while the list loads is marked as this device when the list has it")
+    func enrollmentDuringListIsMarked() async throws {
+        // Given an enrollment that replaces this device's key before Ory answers the list
+        let keyStore = InMemoryDeviceKeyStore(
+            initial: OryStoredDeviceKey(clientKeyID: "old", localKeyID: "apple", userVerification: .none, identityID: "identity-1")
+        )
+        let replacement = OryStoredDeviceKey(clientKeyID: "new", localKeyID: "apple-2", userVerification: .none, identityID: "identity-1")
+        let frontend = FakeFrontendRepository(
+            deviceKeyRecords: [record(id: "old"), record(id: "new")],
+            duringDeviceList: { try await keyStore.store(replacement) }
+        )
+        let client = OryClient(
+            storage: InMemorySessionStorage(initialToken: "ory_st"),
+            frontend: frontend,
+            deviceAuthn: frontend,
+            deviceKeyStore: keyStore
+        )
+
+        // When
+        let devices = try await client.enrolledDevices()
+
+        // Then
+        #expect(devices.filter(\.isCurrentDevice).map(\.clientKeyID) == ["new"])
+    }
+
+    @Test("forgetting a biometric key the list leaves out also removes its binding")
+    func forgettingBiometricKeyRemovesBinding() async throws {
+        let keyStore = InMemoryDeviceKeyStore(
+            initial: OryStoredDeviceKey(clientKeyID: "mine", localKeyID: "apple", userVerification: .platform, identityID: "identity-1")
+        )
+        let frontend = FakeFrontendRepository(deviceKeyRecords: [])
+        let biometric = FakeBiometricAuthenticator()
+        let client = OryClient(
+            storage: InMemorySessionStorage(initialToken: "ory_st"),
+            frontend: frontend,
+            deviceAuthn: frontend,
+            deviceKeyStore: keyStore,
+            biometricAuthenticator: biometric
+        )
+
+        _ = try await client.enrolledDevices()
+
+        #expect(await keyStore.stored == nil)
+        #expect(await biometric.removedKeyIDs == ["apple"])
     }
 
     @Test("enrolledDevices without a session throws notAuthenticated")

@@ -26,7 +26,7 @@ extension OryClient: OryLoginFlow {
         switch outcome {
         case let .success(session, token, continuation):
             if let token {
-                try await storeToken(token)
+                try await storeSignedIn(session, token: token, enrollment: continuation.settings)
             }
             return .success(OryLoginResult(
                 session: session,

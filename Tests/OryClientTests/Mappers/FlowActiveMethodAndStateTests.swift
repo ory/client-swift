@@ -37,6 +37,30 @@ struct FlowActiveMethodAndStateTests {
         }
     }
 
+    @Test("Duplicate hidden inputs submit the first value, as a browser does")
+    func duplicateHiddenInputs() async throws {
+        // Given a second-factor code step for an identity with two addresses: Kratos turns each
+        // address button into a hidden identifier and sets only the first to the chosen address
+        var json = try #require(try JSONSerialization.jsonObject(with: Fixture.loginFlow) as? [String: Any])
+        var ui = try #require(json["ui"] as? [String: Any])
+        func hidden(_ value: String) -> [String: Any] {
+            ["type": "input", "group": "code", "messages": [], "meta": [:],
+             "attributes": ["name": "identifier", "type": "hidden", "value": value, "node_type": "input", "disabled": false]]
+        }
+        let resend: [String: Any] = ["type": "input", "group": "code", "messages": [], "meta": [:],
+                                     "attributes": ["name": "resend", "type": "submit", "value": "code", "node_type": "input", "disabled": false]]
+        ui["nodes"] = [hidden("chosen@example.com"), hidden("+4915112345678"), resend]
+        json["ui"] = ui
+        let flow = try await flow(.login, from: try JSONSerialization.data(withJSONObject: json))
+
+        // When the user asks for a new code
+        let action = try #require(flow.resendCodeAction)
+        let body = flow.makeBody(values: flow.makeValues(), pressing: action)
+
+        // Then the code goes to the address the user chose
+        #expect(body.fields["identifier"] == "chosen@example.com")
+    }
+
     @Test("Given a flow with an active method and a state, when it is mapped, then both are kept", arguments: allKinds)
     func mapsActiveAndState(kind: OryFlowKind) async throws {
         let state: OryFlowState = kind == .settings ? .success : .sentEmail

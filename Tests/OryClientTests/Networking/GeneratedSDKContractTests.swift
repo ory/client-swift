@@ -6,6 +6,20 @@ import Testing
 @Suite("Generated SDK contract")
 struct GeneratedSDKContractTests {
 
+    @Test("mixed key sets preserve unknown keys and extension members")
+    func mixedKeySet() throws {
+        let body = Data("""
+        {"issuer_metadata":{"version":"future"},"keys":[{"kty":"future","pub":{"version":1}},{"kty":"AKP","alg":"future-alg","pub":"AQ"},{"kty":"EC","key_ops":["verify"]}]}
+        """.utf8)
+        let response = HTTPResponse<OrySDKAPI.JsonWebKeySet>(status: 200, data: body)
+        let set = try response.success()
+        #expect(set.keys?.map(\.kty) == ["future", "AKP", "EC"])
+        let encoded = try JSONEncoder().encode(set)
+        let actual = try #require(JSONSerialization.jsonObject(with: encoded) as? NSDictionary)
+        let expected = try #require(JSONSerialization.jsonObject(with: body) as? NSDictionary)
+        #expect(actual == expected)
+    }
+
     @Test("session responses preserve the code authentication channel", arguments: ["email", "sms"])
     func preservesAuthenticationChannel(channel: String) throws {
         let body = Data("""

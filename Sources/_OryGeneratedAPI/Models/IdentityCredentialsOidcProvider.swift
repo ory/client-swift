@@ -14,6 +14,12 @@ extension OrySDKAPI {
 
 public struct IdentityCredentialsOidcProvider: Sendable, Codable, Hashable {
 
+    /** AccessToken is the access token from the identity's most recent login with this provider. It is only set when the provider's `update_tokens_on_login` is `automatic`. */
+    public var accessToken: String?
+    /** AccessTokenExpiresAt is the time the latest access token expires. It is only set when the provider's `update_tokens_on_login` is `automatic`. */
+    public var accessTokenExpiresAt: Date?
+    /** IDToken is the ID token from the identity's most recent login with this provider. It is only set when the provider's `update_tokens_on_login` is `automatic`. */
+    public var idToken: String?
     public var initialAccessToken: String?
     public var initialIdToken: String?
     public var initialRefreshToken: String?
@@ -22,7 +28,10 @@ public struct IdentityCredentialsOidcProvider: Sendable, Codable, Hashable {
     public var subject: String?
     public var useAutoLink: Bool?
 
-    public init(initialAccessToken: String? = nil, initialIdToken: String? = nil, initialRefreshToken: String? = nil, organization: String? = nil, provider: String? = nil, subject: String? = nil, useAutoLink: Bool? = nil) {
+    public init(accessToken: String? = nil, accessTokenExpiresAt: Date? = nil, idToken: String? = nil, initialAccessToken: String? = nil, initialIdToken: String? = nil, initialRefreshToken: String? = nil, organization: String? = nil, provider: String? = nil, subject: String? = nil, useAutoLink: Bool? = nil) {
+        self.accessToken = accessToken
+        self.accessTokenExpiresAt = accessTokenExpiresAt
+        self.idToken = idToken
         self.initialAccessToken = initialAccessToken
         self.initialIdToken = initialIdToken
         self.initialRefreshToken = initialRefreshToken
@@ -33,6 +42,9 @@ public struct IdentityCredentialsOidcProvider: Sendable, Codable, Hashable {
     }
 
     public enum CodingKeys: String, CodingKey, CaseIterable {
+        case accessToken = "access_token"
+        case accessTokenExpiresAt = "access_token_expires_at"
+        case idToken = "id_token"
         case initialAccessToken = "initial_access_token"
         case initialIdToken = "initial_id_token"
         case initialRefreshToken = "initial_refresh_token"
@@ -46,6 +58,9 @@ public struct IdentityCredentialsOidcProvider: Sendable, Codable, Hashable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(accessToken, forKey: .accessToken)
+        try container.encodeIfPresent(accessTokenExpiresAt, forKey: .accessTokenExpiresAt)
+        try container.encodeIfPresent(idToken, forKey: .idToken)
         try container.encodeIfPresent(initialAccessToken, forKey: .initialAccessToken)
         try container.encodeIfPresent(initialIdToken, forKey: .initialIdToken)
         try container.encodeIfPresent(initialRefreshToken, forKey: .initialRefreshToken)

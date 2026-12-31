@@ -12,7 +12,8 @@ struct RecoverySettingsTests {
     private static let settingsFlow = OryFlow(
         id: "recovery-settings-1", kind: .settings, actions: [passwordAction, profileAction]
     )
-    private static let saved = OrySettingsResult(identity: OryIdentity(id: "identity-1", schemaID: "default"))
+    private static let identity = OryIdentity(id: "identity-1", schemaID: "default")
+    private static let savedPassword = OrySettingsResult(identity: identity, changedMethod: .password)
 
     @Test("Recovery cannot finish before the required password change")
     func recoveryWaitsForPasswordChange() async {
@@ -70,11 +71,14 @@ struct RecoverySettingsTests {
         // Given a profile save, optionally followed by address verification
         var finished = false
         let client = makeClient()
+        await client.setSubmitSettingsFlowResult(.success(.success(OrySettingsResult(
+            identity: Self.identity,
+            changedMethod: .profile,
+            verification: requiresVerification
+                ? OryVerificationHandle(flowID: "verification-1", address: "new@example.com")
+                : nil
+        ))))
         if requiresVerification {
-            await client.setSubmitSettingsFlowResult(.success(.success(OrySettingsResult(
-                identity: Self.saved.identity,
-                verification: OryVerificationHandle(flowID: "verification-1", address: "new@example.com")
-            ))))
             await client.setGetVerificationFlowResult(.success(OryFlow(id: "verification-1", kind: .verification)))
             await client.setSubmitVerificationFlowResult(.success(.success(OryVerificationResult())))
         }
@@ -135,7 +139,115 @@ struct RecoverySettingsTests {
             Issue.record("Expected the form to remain available after rejection")
             return
         }
-        #expect((settings.reauthentication != nil) == reauthenticationRequired)
+        #expect((settings.confirmation != nil) == reauthenticationRequired)
+    }
+
+    @Test("Recovery of an account with a second factor asks for it, then sets the password on the same flow")
+    func recoveryAsksForSecondFactor() async {
+        // Given a recovery session without the second factor the project requires for settings
+        var finished = false
+        let client = makeClient()
+        await client.setGetSettingsFlowResult(.failure(.secondFactorRequired))
+        let recovery = RecoveryViewModel(client: client, onFinished: { finished = true })
+        await recovery.start()
+        await recovery.submit(pressing: Self.recoveryAction)
+        guard case let .settings(settings) = recovery.state else {
+            Issue.record("Expected recovery settings")
+            return
+        }
+
+        // When the settings flow is loaded
+        await settings.start()
+
+        // Then an AAL2 login is shown instead of an error
+        guard let confirmation = settings.confirmation else {
+            Issue.record("Expected the second-factor login")
+            return
+        }
+        await confirmation.start()
+        #expect(await client.requestedLoginFlowOptions?.aal == .aal2)
+
+        // When the second factor is completed and the new password saved
+        await client.setGetSettingsFlowResult(.success(Self.settingsFlow))
+        await settings.confirmed(attempt: settings.confirmationAttempt)
+        settings.values[.password] = "A-new-password-123!"
+        await settings.submit(pressing: Self.passwordAction)
+
+        // Then the same flow was loaded again and recovery completes
+        #expect(settings.confirmation == nil)
+        #expect(await client.requestedSettingsFlowID == "recovery-settings-1")
+        guard case .recovered = recovery.state else {
+            Issue.record("Expected completed recovery after the password save")
+            return
+        }
+        recovery.finish()
+        #expect(finished)
+    }
+
+    @Test("A change that needs the second factor is retried after it")
+    func changeRetriedAfterSecondFactor() async {
+        // Given a password change rejected for a missing second factor
+        var passwordChanged = false
+        let client = makeClient()
+        await client.setSubmitSettingsFlowResult(.failure(.secondFactorRequired))
+        let settings = SettingsViewModel(
+            client: client,
+            existingFlowID: "recovery-settings-1",
+            onPasswordChanged: { passwordChanged = true }
+        )
+        await settings.start()
+        await settings.submit(pressing: Self.passwordAction)
+        #expect(settings.confirmation != nil)
+
+        // When the second factor is completed
+        await client.setSubmitSettingsFlowResult(.success(.success(Self.savedPassword)))
+        await settings.confirmed(attempt: settings.confirmationAttempt)
+
+        // Then the same change was submitted again and saved
+        #expect(await client.submitSettingsFlowCallCount == 2)
+        guard case .saved = settings.state else {
+            Issue.record("Expected the saved state")
+            return
+        }
+        #expect(passwordChanged)
+    }
+
+    @Test("Cancelling the second factor before the settings flow loads explains the failure")
+    func cancelledSecondFactorFails() async {
+        let client = makeClient()
+        await client.setGetSettingsFlowResult(.failure(.secondFactorRequired))
+        let settings = SettingsViewModel(client: client, existingFlowID: "recovery-settings-1")
+        await settings.start()
+        #expect(settings.confirmation != nil)
+
+        settings.cancelConfirmation()
+
+        #expect(settings.confirmation == nil)
+        guard case .failed = settings.state else {
+            Issue.record("Expected the failed state")
+            return
+        }
+    }
+
+    @Test("A sign-in from a dismissed confirmation does not complete a later one")
+    func dismissedConfirmationIsIgnored() async {
+        // Given a confirmation the user dismissed, and a second one for the next attempt
+        let client = makeClient()
+        await client.setSubmitSettingsFlowResult(.failure(.reauthenticationRequired))
+        let settings = SettingsViewModel(client: client, existingFlowID: "recovery-settings-1")
+        await settings.start()
+        await settings.submit(pressing: Self.passwordAction)
+        let dismissed = settings.confirmationAttempt
+        settings.cancelConfirmation()
+        await settings.submit(pressing: Self.passwordAction)
+
+        // When the dismissed attempt's sign-in finishes late
+        await client.setSubmitSettingsFlowResult(.success(.success(Self.savedPassword)))
+        await settings.confirmed(attempt: dismissed)
+
+        // Then the second attempt still waits for its own sign-in
+        #expect(settings.confirmation != nil)
+        #expect(await client.submitSettingsFlowCallCount == 2)
     }
 
     @Test("Retrying a failed settings fetch preserves the recovery handle")
@@ -215,7 +327,7 @@ struct RecoverySettingsTests {
                 settings: OrySettingsHandle(flowID: "recovery-settings-1")
             ))),
             getSettingsFlowResult: .success(Self.settingsFlow),
-            submitSettingsFlowResult: .success(.success(Self.saved))
+            submitSettingsFlowResult: .success(.success(Self.savedPassword))
         )
     }
 }

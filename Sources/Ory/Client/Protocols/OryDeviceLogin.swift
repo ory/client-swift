@@ -3,7 +3,7 @@ import Foundation
 /// Passwordless first-factor sign-in with this device (PIN or biometrics).
 ///
 /// `OryClient` rejects overlapping device operations sharing a key-store scope with
-/// ``OryClientError/deviceAuthenticationOperationInProgress``. Offer a retry after the
+/// ``OryDeviceAuthenticationError/operationInProgress``. Offer a retry after the
 /// active operation finishes; the rejected call has no side effects.
 public protocol OryDeviceLogin: Sendable {
 
@@ -30,31 +30,48 @@ public protocol OryDeviceLogin: Sendable {
     ///     default:
     ///         return // Fall back to password sign-in.
     ///     }
-    /// } catch OryClientError.deviceAuthenticationInvalidPIN {
+    /// } catch OryClientError.deviceAuthentication(.invalidPIN) {
     ///     // Wrong PIN — let the user try again.
-    /// } catch OryClientError.deviceAuthenticationCancelled {
+    /// } catch OryClientError.deviceAuthentication(.cancelled) {
     ///     // The user declined the biometric prompt.
     /// }
     /// ```
     ///
+    /// The call creates the login flow first and reads which kinds of device key it lets sign
+    /// in without a password. When the flow lists them and this key's kind is not among them, the
+    /// call throws ``OryDeviceAuthenticationError/firstFactorNotAllowed`` before it unlocks the
+    /// PIN or shows the biometric prompt, so the user never confirms a sign-in the server would
+    /// reject. A server that sends no list decides when the signature is submitted.
+    ///
+    /// Signed out, Ory answers every failed device sign-in the same way, so a key that was
+    /// removed from the account, for example on another device, fails like a wrong PIN with
+    /// ``OryDeviceAuthenticationError/invalidPIN``, or with ``OryClientError/server(status:id:messages:)``
+    /// for a biometric key. Let the user sign in another way, then call
+    /// ``OryDeviceManagement/enrolledDevices()``, which forgets a key the account no longer has.
+    ///
     /// - Important: Biometric sign-in requires the project's `ios_biometric_first_factor`
-    ///   setting; otherwise the server rejects it. A biometric key still steps up with
-    ///   ``OryDeviceStepUp/authenticateWithDevice(pin:)``.
+    ///   setting; without it the call throws ``OryDeviceAuthenticationError/firstFactorNotAllowed``.
+    ///   A biometric key still steps up with ``OryDeviceStepUp/authenticateWithDevice(pin:)``.
     ///
     /// - Parameter pin: The PIN set at enrollment or with
     ///   ``OryDeviceManagement/resetDevicePIN(newPin:)``. Required for a PIN key, ignored for a
     ///   biometric key.
     /// - Returns: The signed-in ``OryAuthenticatedSession``.
-    /// - Throws: ``OryClientError/deviceAuthenticationPINRequired`` if the key is
-    ///   PIN-protected and `pin` is `nil`; ``OryClientError/deviceAuthenticationInvalidPIN``
-    ///   when the server rejects the PIN — every wrong attempt counts toward
-    ///   `pin_max_attempts` and the key locks at the limit (recover with
+    /// - Throws: ``OryDeviceAuthenticationError/pinRequired`` if the key is
+    ///   PIN-protected and `pin` is `nil` or empty, before any request is sent;
+    ///   ``OryDeviceAuthenticationError/invalidPIN`` when the server rejects the PIN — every
+    ///   wrong attempt counts toward `pin_max_attempts` and the key locks at the limit (recover with
     ///   ``OryDeviceManagement/resetDevicePIN(newPin:)``);
-    ///   ``OryClientError/deviceAuthenticationCancelled`` if the user declines the biometric
-    ///   prompt; ``OryClientError/deviceAuthenticationBiometricsUnavailable`` when a biometric
-    ///   key cannot prompt; ``OryClientError/deviceAuthenticationNotEnrolled`` if this device
-    ///   has no key, or only a key enrolled with ``OryDeviceProtection/none``;
-    ///   ``OryClientError/deviceAuthenticationUnavailable`` on the Simulator or an unsupported
+    ///   ``OryDeviceAuthenticationError/cancelled`` if the user declines the biometric
+    ///   prompt; ``OryDeviceAuthenticationError/biometricsUnavailable`` when a biometric
+    ///   key cannot prompt; ``OryDeviceAuthenticationError/biometricsChanged`` when the
+    ///   device's biometrics changed since enrollment (the key is forgotten);
+    ///   ``OryDeviceAuthenticationError/firstFactorNotAllowed`` when the project does not let
+    ///   this kind of key sign in without a password (nothing is sent and the key stays);
+    ///   ``OryDeviceAuthenticationError/notEnrolled`` if this device has no key, only a key
+    ///   enrolled with ``OryDeviceProtection/none``, or a key that can never sign again (the
+    ///   key is forgotten);
+    ///   ``OryDeviceAuthenticationError/unavailable`` on the Simulator or an unsupported
     ///   device; or another ``OryClientError`` on signing, network, or server failure.
     func loginWithDevice(pin: String?) async throws -> OryAuthenticatedSession
 }

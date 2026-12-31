@@ -2,19 +2,29 @@ import Foundation
 
 /// The result of a successful registration.
 ///
-/// Whether the new user is signed in immediately depends on your project's
-/// configuration. When "sign in after registration" is enabled, ``session`` is
-/// present and its token has already been stored — you can go straight to your app's
-/// content. Otherwise ``session`` is `nil` (for example the project requires email
-/// verification first), and you should route the user accordingly.
+/// What comes next depends on your project's configuration:
+///
+/// - **Sign in after registration on:** ``session`` is present and its token has already been
+///   stored in the configured ``OrySessionStorage``.
+/// - **Verification on:** when the server names the verification flow, which the
+///   `show_verification_ui` registration hook asks it to do, ``verification`` carries the address
+///   the server sent a code to. Fetch the flow with ``OryClientProtocol/getVerificationFlow(id:)``
+///   and render it. When the server sends a code without naming its flow, ``verification`` is
+///   `nil`.
+/// - **When both are present:** show the verification first, then your app's content. A project
+///   that requires a verified address to sign in rejects the next sign-in until the address is
+///   verified.
+/// - **When neither is present:** the account exists, but the user still has to sign in.
 ///
 /// ```swift
 /// switch try await client.submitRegistrationFlow(flow, values: values, pressing: action) {
 /// case let .success(result):
-///     if result.session != nil {
-///         showApp()               // signed in
+///     if let verification = result.verification {
+///         showVerification(verification, signedIn: result.session != nil)
+///     } else if result.session != nil {
+///         showApp()
 ///     } else {
-///         showVerificationNeeded() // account created, not yet signed in
+///         showSignIn()
 ///     }
 /// case let .pending(nextFlow):
 ///     render(nextFlow)
@@ -31,8 +41,9 @@ public struct OryRegistrationResult: Sendable, Hashable {
     /// present, its token is already stored in the configured ``OrySessionStorage``.
     public let session: OryAuthenticatedSession?
 
-    /// The verification the user must complete next, if the project requires it before
-    /// sign-in. When set, ``session`` is `nil`; render it via
+    /// The verification the user should complete next, when the server names it, as the
+    /// `show_verification_ui` registration hook asks it to. It can be set together with
+    /// ``session``. Render it via
     /// ``OryClientProtocol/getVerificationFlow(id:)``.
     public let verification: OryVerificationHandle?
 

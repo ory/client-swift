@@ -56,6 +56,27 @@ struct OryClientConfigurationTests {
         #expect(configuration.pinSealingKeyProvider is OrySecureEnclavePINSealingKeyProvider)
     }
 
+    @Test("The request timeout is 60 seconds unless the app sets one")
+    func requestTimeoutDefault() {
+        let projectURL = URL(string: "https://example.com")!
+
+        #expect(OryClientConfiguration(projectURL: projectURL).requestTimeout == 60)
+        #expect(OryClientConfiguration(projectURL: projectURL, requestTimeout: 90).requestTimeout == 90)
+    }
+
+    @Test("No public key is pinned unless the app does it")
+    func pinnedPublicKeysDefault() {
+        #expect(OryClientConfiguration(projectURL: URL(string: "https://example.com")!).pinnedPublicKeys.isEmpty)
+    }
+
+    @Test("The installation ID is sent unless the app turns it off")
+    func installationIDIsSentByDefault() {
+        let projectURL = URL(string: "https://example.com")!
+
+        #expect(OryClientConfiguration(projectURL: projectURL).sendsInstallationID)
+        #expect(!OryClientConfiguration(projectURL: projectURL, sendsInstallationID: false).sendsInstallationID)
+    }
+
     @Test("usingInsecurePINSealingForTests shares one in-memory provider across configurations")
     func insecurePINSealingForTests() {
         // Given two clients of one test, as an E2E suite builds them

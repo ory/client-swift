@@ -2,10 +2,22 @@ import Foundation
 
 extension OryClient: OrySessionManagement {
 
+    public var authenticationState: AsyncStream<OryAuthenticationState> {
+        tokens.authenticationStates()
+    }
+
+    public var currentAuthenticationState: OryAuthenticationState {
+        get async { await tokens.loadedState() }
+    }
+
     public func currentSession() async throws -> OrySession {
         let token = try await requireSessionToken()
         do {
-            return try await session.currentSession(sessionToken: token)
+            let current = try await observingPendingStep(of: token) {
+                try await session.currentSession(sessionToken: token)
+            }
+            await tokens.setPendingStep(nil, ifStillStoring: token)
+            return current
         } catch OryClientError.sessionExpired {
             // The server rejected the token outright, so keeping it would leave a dead
             // credential at rest and make every later call report an expired session where
@@ -22,6 +34,7 @@ extension OryClient: OrySessionManagement {
         do {
             token = try await tokens.token()
         } catch {
+            try await clearToken()
             throw Self.storageError(error)
         }
         guard let token, !token.isEmpty else {
@@ -33,22 +46,26 @@ extension OryClient: OrySessionManagement {
         // invalid server-side (sessionExpired) is treated as an already-completed
         // logout, not a failure. Any other failure is surfaced *after* the local token is
         // cleared, so the user is always signed out on this device.
-        var revokeError: OryClientError?
+        var revokeError: (any Error)?
         do {
             try await session.revokeSession(sessionToken: token)
         } catch OryClientError.sessionExpired {
-        } catch let error as OryClientError {
+        } catch {
             revokeError = error
         }
 
+        try await clearToken()
+
+        if let revokeError {
+            throw revokeError
+        }
+    }
+
+    private func clearToken() async throws {
         do {
             try await tokens.clear()
         } catch {
             throw Self.storageError(error)
-        }
-
-        if let revokeError {
-            throw revokeError
         }
     }
 }

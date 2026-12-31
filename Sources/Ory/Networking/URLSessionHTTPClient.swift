@@ -13,26 +13,37 @@ import Foundation
 actor URLSessionHTTPClient: HTTPClient {
 
     private let baseURL: URL
-    private let urlSession: URLSession
+    let urlSession: URLSession
+    private let pinnedPublicKeys: [String]
     private let transport: HTTPTransport
     private let requestInterceptors: [any OryRequestInterceptor]
     private let responseInterceptors: [any OryResponseInterceptor]
     private let observer: (any OryNetworkObserver)?
+    private let installationIDStore: InstallationIDStore?
 
     init(
         baseURL: URL,
         urlSession: URLSession? = nil,
+        requestTimeout: TimeInterval = 60,
+        pinnedPublicKeys: [String] = [],
         transport: HTTPTransport = .automatic,
         requestInterceptors: [any OryRequestInterceptor] = [],
         responseInterceptors: [any OryResponseInterceptor] = [],
-        observer: (any OryNetworkObserver)? = nil
+        observer: (any OryNetworkObserver)? = nil,
+        installationIDStore: InstallationIDStore? = nil
     ) {
         self.baseURL = baseURL
-        self.urlSession = urlSession ?? Self.makeSession(projectURL: baseURL)
+        self.urlSession = urlSession ?? Self.makeSession(
+            projectURL: baseURL,
+            requestTimeout: requestTimeout,
+            pinnedPublicKeys: pinnedPublicKeys
+        )
+        self.pinnedPublicKeys = pinnedPublicKeys
         self.transport = transport
         self.requestInterceptors = requestInterceptors
         self.responseInterceptors = responseInterceptors
         self.observer = observer
+        self.installationIDStore = installationIDStore
     }
 
     /// Builds the transport session for Ory's native (API-type) flows.
@@ -42,18 +53,28 @@ actor URLSessionHTTPClient: HTTPClient {
     /// vector (Ory error 4000001). `URLSession.shared` stores and replays cookies — for
     /// example Cloudflare's `__cf_bm` / `__cflb`, set while creating a flow — which would
     /// trip that check on the flow's next request. This session never stores or sends
-    /// cookies, and its ``SessionTokenRedirectGuard`` keeps the session token from following
-    /// a redirect out of the project origin.
+    /// cookies, and its ``SessionTokenRedirectGuard`` keeps the session token and every request
+    /// body from following a redirect out of the project origin.
+    ///
+    /// It has no cache either: responses carry the session token and the user's data, and
+    /// `URLCache` writes a response to disk as readable text unless the server forbids it.
     static func makeSession(
         projectURL: URL,
+        requestTimeout: TimeInterval = 60,
+        pinnedPublicKeys: [String] = [],
         configuration: URLSessionConfiguration = .default
     ) -> URLSession {
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = requestTimeout
         return URLSession(
             configuration: configuration,
-            delegate: SessionTokenRedirectGuard(projectURL: projectURL),
+            delegate: SessionTokenRedirectGuard(
+                projectURL: projectURL,
+                pinnedPublicKeys: pinnedPublicKeys.isEmpty ? nil : PinnedPublicKeys(pinnedPublicKeys)
+            ),
             delegateQueue: nil
         )
     }
@@ -92,7 +113,16 @@ actor URLSessionHTTPClient: HTTPClient {
         } catch let error as OryClientError {
             throw error
         } catch let error as URLError {
+            // Only a refused server or the task that awaits the call cancels a request.
+            if error.code == .cancelled, !Task.isCancelled, !pinnedPublicKeys.isEmpty {
+                let error = OryCertificatePinningError()
+                observer?.clientDidFail(event, error: error)
+                throw OryClientError.network(underlying: error)
+            }
             observer?.clientDidFail(event, error: error)
+            if error.code == .cancelled, Task.isCancelled {
+                throw CancellationError()
+            }
             throw OryClientError.network(underlying: error)
         } catch {
             let wrapped = UnderlyingError(error)
@@ -133,17 +163,51 @@ actor URLSessionHTTPClient: HTTPClient {
         return try await Self.dataTaskBridge(for: urlRequest, session: urlSession)
     }
 
-    /// Applies the request interceptor chain, builds the `URLRequest`, then applies the session
-    /// token directly on it (kept out of the returned `OryOutgoingRequest`). Returns that
-    /// outgoing request (token-free, for the response interceptors) and a redacted event (for
-    /// the observer). Made `internal` so tests can assert header handling without the network.
+    /// Refuses an unencrypted project URL and a URL outside the project origin, applies the request
+    /// interceptor chain, builds the `URLRequest`, then applies the session token directly on it
+    /// (kept out of the returned `OryOutgoingRequest`). Returns that outgoing request (token-free,
+    /// for the response interceptors) and a redacted event (for the observer). Made `internal` so
+    /// tests can assert header handling without the network.
     func makeURLRequest(_ resolved: ResolvedHTTPRequest) async throws -> (URLRequest, OryOutgoingRequest, OryNetworkRequest) {
+        guard baseURL.isHTTPSOrLoopback else {
+            throw OryClientError.unexpectedResponse(
+                underlying: UnderlyingError(URLError(.badURL, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "The project URL \(baseURL.origin) must use https. http is allowed only for localhost, 127.0.0.1 and [::1].",
+                ]))
+            )
+        }
+        do {
+            try PinnedPublicKeys.validate(pinnedPublicKeys)
+        } catch {
+            throw OryClientError.unexpectedResponse(underlying: error)
+        }
+        guard pinnedPublicKeys.isEmpty || baseURL.isHTTPS else {
+            throw OryClientError.unexpectedResponse(
+                underlying: UnderlyingError(URLError(.badURL, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "The project URL \(baseURL.origin) must use https, because pinnedPublicKeys is set and http checks no key.",
+                ]))
+            )
+        }
+        guard resolved.url.isSameOrigin(as: baseURL) else {
+            throw OryClientError.unexpectedResponse(
+                underlying: UnderlyingError(URLError(.badURL, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Refusing to send a request to \(resolved.url.origin) because the project URL is \(baseURL.origin) and the two origins must match.",
+                ]))
+            )
+        }
+
         var headers: [String: String] = [
             HTTPHeader.accept: MediaType.json,
             HTTPHeader.oryClient: ClientIdentification.headerValue,
         ]
         if resolved.body != nil {
             headers[HTTPHeader.contentType] = MediaType.json
+        }
+        if let installationID = await installationIDStore?.id() {
+            headers[HTTPHeader.installationID] = installationID.uuidString.lowercased()
         }
 
         var outgoing = OryOutgoingRequest(
@@ -167,13 +231,6 @@ actor URLSessionHTTPClient: HTTPClient {
         // overwrite it: `setValue(_:forHTTPHeaderField:)` is case-insensitive, so it wins over
         // any header an interceptor set under a differently-cased name.
         if let sessionToken = resolved.sessionToken {
-            guard resolved.url.isSameOrigin(as: baseURL) else {
-                throw OryClientError.unexpectedResponse(
-                    underlying: UnderlyingError(URLError(.badURL, userInfo: [
-                        NSLocalizedDescriptionKey: "Refusing to send the session token outside the project origin.",
-                    ]))
-                )
-            }
             urlRequest.setValue(sessionToken, forHTTPHeaderField: HTTPHeader.sessionToken)
         }
 

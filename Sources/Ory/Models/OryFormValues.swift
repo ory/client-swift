@@ -18,6 +18,9 @@ import Foundation
 /// keep what the user typed.
 ///
 /// Hidden fields are not part of this — the client carries them for you.
+///
+/// Printing, interpolating or `dump`-ing a bag shows only the names of its fields, as a guard
+/// against logging a password or a code by mistake. The subscripts still return the values.
 public struct OryFormValues: Sendable, Hashable {
 
     /// Values keyed by wire field name.
@@ -54,6 +57,30 @@ public struct OryFormValues: Sendable, Hashable {
     /// The values keyed by wire name, for building the submission body.
     func wireValues() -> [String: String] {
         storage
+    }
+}
+
+extension OryFormValues: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// The names of the fields without their values, for example
+    /// `OryFormValues(fields: [identifier, password])`.
+    public var description: String {
+        "OryFormValues(fields: [\(fieldNames.joined(separator: ", "))])"
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror with the names of the fields only, so `dump` and `po` do not show what the
+    /// user typed.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["fields": fieldNames], displayStyle: .struct)
+    }
+
+    private var fieldNames: [String] {
+        storage.keys.sorted()
     }
 }
 
@@ -108,7 +135,7 @@ public extension OryFlow {
 
 private extension OryInputField {
 
-    static let oneTimeCodeNames: Set<OryFieldName> = [.code, .totpCode, OryFieldName(rawValue: "lookup_secret")]
+    static let oneTimeCodeNames: Set<OryFieldName> = [.code, .totpCode, .lookupSecret]
 
     var isEnteredOnEveryStep: Bool {
         kind == .password || autocomplete == .oneTimeCode || Self.oneTimeCodeNames.contains(name)

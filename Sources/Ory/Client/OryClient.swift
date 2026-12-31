@@ -18,7 +18,7 @@ import Foundation
 /// enrollment, PIN rotation, removal, forgetting and key-based authentication are
 /// mutually exclusive across clients sharing a ``OryDeviceKeyStore/deviceOperationScope``
 /// in this process. Overlapping calls throw
-/// ``OryClientError/deviceAuthenticationOperationInProgress`` before starting work.
+/// ``OryDeviceAuthenticationError/operationInProgress`` before starting work.
 /// Read-only enrollment checks and device listings return snapshots.
 ///
 /// Reads and writes of the session token run one at a time within one client, so a sign-in,
@@ -53,10 +53,13 @@ public final class OryClient: Sendable {
     public convenience init(configuration: OryClientConfiguration) {
         let client = URLSessionHTTPClient(
             baseURL: configuration.projectURL,
+            requestTimeout: configuration.requestTimeout,
+            pinnedPublicKeys: configuration.pinnedPublicKeys,
             transport: configuration.transport,
             requestInterceptors: configuration.requestInterceptors,
             responseInterceptors: configuration.responseInterceptors,
-            observer: configuration.networkObserver
+            observer: configuration.networkObserver,
+            installationIDStore: configuration.sendsInstallationID ? configuration.installationIDStore : nil
         )
         let gateway = FrontendGateway(client: client)
         self.init(
@@ -124,11 +127,81 @@ public final class OryClient: Sendable {
     }
 
     /// Stores a session token, mapping storage failures into ``OryClientError``.
-    func storeToken(_ token: String) async throws {
+    ///
+    /// - Parameter pendingStep: The step the new session still needs, as far as the response that
+    ///   carried the token says.
+    func storeToken(_ token: String, pendingStep: OryPendingStep? = nil) async throws {
         do {
-            try await tokens.store(token)
+            try await tokens.store(token, pendingStep: pendingStep)
         } catch {
             throw Self.storageError(error)
+        }
+    }
+
+    /// Stores the token of a sign-in, with the step its session still needs.
+    ///
+    /// The server leaves out the identity of a sign-in session that does not meet the project's
+    /// assurance level. It names the settings flow for an enrollment only with
+    /// `use_continue_with_transitions`; without that hint the token is stored with
+    /// ``OryPendingStep/secondFactor``, the more common step, and one session check then tells a
+    /// step-up from an enrollment. A check that fails without naming the step, for example offline,
+    /// keeps the stored step.
+    ///
+    /// The token is stored before that check, because the server already created the session. The
+    /// check's answer applies only while the token is still stored, so a sign-out or another sign-in
+    /// that finishes meanwhile is never undone.
+    func storeSignedIn(_ session: OrySession, token: String, enrollment: OrySettingsHandle?) async throws {
+        let pendingStep: OryPendingStep?
+        if session.identity != nil {
+            pendingStep = nil
+        } else if let enrollment {
+            pendingStep = .secondFactorEnrollment(enrollment)
+        } else {
+            pendingStep = .secondFactor
+        }
+        try await storeToken(token, pendingStep: pendingStep)
+        if pendingStep == .secondFactor {
+            await checkPendingStep(of: token)
+        }
+    }
+
+    /// Asks the server which step the session of `token` needs, and drops the token when the
+    /// server rejects it while it is still stored.
+    private func checkPendingStep(of token: String) async {
+        do {
+            _ = try await observingPendingStep(of: token) {
+                try await session.currentSession(sessionToken: token)
+            }
+            await tokens.setPendingStep(nil, ifStillStoring: token)
+        } catch OryClientError.sessionExpired {
+            try? await tokens.clear(ifStillStoring: token)
+        } catch {
+        }
+    }
+
+    /// Runs a call made with `token` and records the pending step its error reveals.
+    func observingPendingStep<T: Sendable>(
+        of token: String,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await operation()
+        } catch {
+            if let pendingStep = Self.pendingStep(for: error) {
+                await tokens.setPendingStep(pendingStep, ifStillStoring: token)
+            }
+            throw error
+        }
+    }
+
+    private static func pendingStep(for error: any Error) -> OryPendingStep? {
+        switch error as? OryClientError {
+        case .secondFactorRequired:
+            return .secondFactor
+        case .secondFactorEnrollmentRequired:
+            return .secondFactorEnrollment(nil)
+        default:
+            return nil
         }
     }
 

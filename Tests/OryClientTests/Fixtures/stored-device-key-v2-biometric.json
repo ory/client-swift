@@ -1,0 +1,7 @@
+{
+  "clientKeyID": "client-key-1",
+  "identityID": "identity-1",
+  "localKeyID": "local-key-1",
+  "schemaVersion": 2,
+  "userVerification": "platform"
+}

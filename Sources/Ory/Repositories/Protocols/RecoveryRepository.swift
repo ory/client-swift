@@ -20,10 +20,10 @@ protocol RecoveryRepository: Sendable {
 /// it, points to a settings flow where the user sets a new password.
 enum RecoveryOutcome: Sendable {
 
-    /// The flow passed the challenge. `token` is the privileged session token, when the
-    /// server issued one; `settingsFlowID` is the settings flow to set a new password,
-    /// when the project requires that step.
-    case completed(token: String?, settingsFlowID: String?)
+    /// The flow passed the challenge. `token` is the privileged session token;
+    /// `settingsFlowID` is the settings flow to set a new password, when the project
+    /// requires that step.
+    case completed(token: String, settingsFlowID: String?)
 
     /// A further step or a validation error; re-render the flow (e.g. enter the emailed
     /// code, or show messages).

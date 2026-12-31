@@ -49,7 +49,7 @@ struct DeviceKeyIdentityTests {
 
         // When
         let error = await #expect(throws: OryClientError.self) {
-            try await client.enrollDevice(name: "My iPhone")
+            _ = try await client.enrollDevice(name: "My iPhone")
         }
 
         // Then the other account's key stays and nothing was registered
@@ -119,6 +119,6 @@ struct DeviceKeyIdentityTests {
 
 private extension OryClientError {
     var isDeviceAuthenticationEnrolledForAnotherAccount: Bool {
-        if case .deviceAuthenticationEnrolledForAnotherAccount = self { true } else { false }
+        if case .deviceAuthentication(.enrolledForAnotherAccount) = self { true } else { false }
     }
 }

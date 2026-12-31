@@ -49,15 +49,18 @@ public extension OryFlowState {
     /// A settings flow whose last change was saved.
     static let success = OryFlowState(rawValue: "success")
 
-    /// A recovery flow that waits for the address to recover.
+    /// A recovery flow that waits for a recovery address of the account. The first step when the
+    /// project lets the user choose a recovery address.
     static let recoveryAwaitingAddress = OryFlowState(rawValue: "recovery_awaiting_address")
 
-    /// A recovery flow that waits for the user to choose one of several recovery addresses.
+    /// A recovery flow that waits for the user to choose one of several recovery addresses. Show
+    /// ``OryFlow/recoveryAddressActions``.
     static let recoveryAwaitingAddressChoice = OryFlowState(rawValue: "recovery_awaiting_address_choice")
 
-    /// A recovery flow that waits for the user to confirm the masked address to send a code to.
+    /// A recovery flow that waits for the user to enter the masked address they chose in full.
     static let recoveryConfirmingAddress = OryFlowState(rawValue: "recovery_confirming_address")
 
-    /// A recovery flow that sent a code and waits for it.
+    /// A recovery flow that waits for the code sent to the recovery address. Ory also shows this
+    /// step for an address it does not know, and sends no code then.
     static let recoveryAwaitingCode = OryFlowState(rawValue: "recovery_awaiting_code")
 }

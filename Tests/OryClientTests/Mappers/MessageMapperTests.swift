@@ -49,6 +49,22 @@ struct MessageMapperTests {
         #expect(MessageMapper.flatMap(scalar).context.isEmpty)
     }
 
+    @Test("the message id matches its named constant, and an id without one keeps its number")
+    func messageID() {
+        // Given
+        let wrongPassword = OrySDKAPI.UiText(id: 4_000_006, text: "The provided credentials are invalid.", type: "error")
+        let unnamed = OrySDKAPI.UiText(id: 4_000_003, text: "length must be >= 8, but got 3", type: "error")
+
+        // When
+        let wrongPasswordMessage = MessageMapper.flatMap(wrongPassword)
+        let unnamedMessage = MessageMapper.flatMap(unnamed)
+
+        // Then
+        #expect(wrongPasswordMessage.id == .invalidCredentials)
+        #expect(unnamedMessage.id == 4_000_003)
+        #expect(unnamedMessage.id.rawValue == 4_000_003)
+    }
+
     @Test("a message type this build does not know keeps its wire name")
     func unknownKind() {
         // Given

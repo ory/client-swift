@@ -43,9 +43,9 @@ package struct OrySecureEnclavePINSealingKeyProvider: OryPINSealingKeyProvider {
             [.privateKeyUsage],
             &accessError
         ) else {
-            throw OryClientError.deviceAuthenticationFailed(
+            throw OryClientError.deviceAuthentication(.failed(
                 underlying: UnderlyingError(accessError!.takeRetainedValue() as Error)
-            )
+            ))
         }
 
         var attributes: [String: Any] = [
@@ -63,9 +63,9 @@ package struct OrySecureEnclavePINSealingKeyProvider: OryPINSealingKeyProvider {
 
         var error: Unmanaged<CFError>?
         guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
-            throw OryClientError.deviceAuthenticationFailed(
+            throw OryClientError.deviceAuthentication(.failed(
                 underlying: UnderlyingError(error!.takeRetainedValue() as Error)
-            )
+            ))
         }
         return key
     }
@@ -82,13 +82,13 @@ package struct OrySecureEnclavePINSealingKeyProvider: OryPINSealingKeyProvider {
         switch status {
         case errSecSuccess:
             guard let item, CFGetTypeID(item) == SecKeyGetTypeID() else {
-                throw OryClientError.deviceAuthenticationFailed(underlying: PINSealingKeyError.unexpectedItem)
+                throw OryClientError.deviceAuthentication(.failed(underlying: PINSealingKeyError.unexpectedItem))
             }
             return (item as! SecKey)
         case errSecItemNotFound:
             return nil
         default:
-            throw OryClientError.deviceAuthenticationFailed(underlying: PINSealingKeyError.keychain(status: status))
+            throw OryClientError.deviceAuthentication(.failed(underlying: PINSealingKeyError.keychain(status: status)))
         }
     }
 

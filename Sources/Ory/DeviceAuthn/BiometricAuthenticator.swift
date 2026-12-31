@@ -63,9 +63,9 @@ public protocol OryBiometricAuthenticator: Sendable {
     /// - Parameters:
     ///   - keyID: The device key's local handle, ``OryStoredDeviceKey/localKeyID``.
     ///   - reason: The localized message shown in the system prompt.
-    /// - Throws: ``OryClientError/deviceAuthenticationCancelled`` when the user cancels or
-    ///   falls back, ``OryClientError/deviceAuthenticationBiometricsUnavailable`` when
-    ///   biometrics cannot be evaluated, or ``OryClientError/deviceAuthenticationFailed(underlying:)``
+    /// - Throws: ``OryDeviceAuthenticationError/cancelled`` when the user cancels or
+    ///   falls back, ``OryDeviceAuthenticationError/biometricsUnavailable`` when
+    ///   biometrics cannot be evaluated, or ``OryDeviceAuthenticationError/failed(underlying:)``
     ///   on any other failure.
     func enroll(keyID: String, reason: String) async throws
 
@@ -76,11 +76,11 @@ public protocol OryBiometricAuthenticator: Sendable {
     ///   - keyID: The device key's local handle, ``OryStoredDeviceKey/localKeyID``.
     ///   - reason: The localized message shown in the system prompt, explaining why
     ///     verification is needed.
-    /// - Throws: ``OryClientError/deviceAuthenticationBiometricsChanged`` when the device's
+    /// - Throws: ``OryDeviceAuthenticationError/biometricsChanged`` when the device's
     ///   biometrics changed since `keyID` was enrolled (a face or fingerprint was added or
-    ///   removed) or the binding is missing, ``OryClientError/deviceAuthenticationCancelled``
-    ///   when the user cancels or falls back, ``OryClientError/deviceAuthenticationBiometricsUnavailable``
-    ///   when biometrics cannot be evaluated, or ``OryClientError/deviceAuthenticationFailed(underlying:)``
+    ///   removed) or the binding is missing, ``OryDeviceAuthenticationError/cancelled``
+    ///   when the user cancels or falls back, ``OryDeviceAuthenticationError/biometricsUnavailable``
+    ///   when biometrics cannot be evaluated, or ``OryDeviceAuthenticationError/failed(underlying:)``
     ///   on any other failure.
     func evaluate(keyID: String, reason: String) async throws
 
@@ -101,7 +101,7 @@ public protocol OryBiometricAuthenticator: Sendable {
 /// Touch ID / Optic ID enrolled when the key was created — a device passcode never does — and
 /// invalidates it when a face or fingerprint is added or removed, or when the passcode is
 /// removed. Someone who learns the device passcode therefore cannot enroll their own face and
-/// sign in as the user: the check throws ``OryClientError/deviceAuthenticationBiometricsChanged``
+/// sign in as the user: the check throws ``OryDeviceAuthenticationError/biometricsChanged``
 /// instead. This is the default, so you rarely construct it directly.
 ///
 /// Your app's `Info.plist` must contain an `NSFaceIDUsageDescription` string, or the Face ID
@@ -145,13 +145,13 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
             let context = LAContext()
             try await Self.authenticate(context, reason: reason)
             guard let biometricSet = context.evaluatedPolicyDomainState else {
-                throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.biometricSetUnavailable)
+                throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.biometricSetUnavailable))
             }
             try Self.sign(tag: tag, context: context)
             try Self.storeEnrolledBiometricSet(biometricSet, tag: tag)
-        } catch OryClientError.deviceAuthenticationBiometricsChanged {
+        } catch OryClientError.deviceAuthentication(.biometricsChanged) {
             Self.deleteBinding(tag: tag)
-            throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.newKeyUnusable)
+            throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.newKeyUnusable))
         } catch {
             Self.deleteBinding(tag: tag)
             throw error
@@ -164,7 +164,7 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
         guard try Self.copyKey(tag: tag, context: nil) != nil,
               let enrolledSet = try Self.enrolledBiometricSet(tag: tag)
         else {
-            throw OryClientError.deviceAuthenticationBiometricsChanged
+            throw OryClientError.deviceAuthentication(.biometricsChanged)
         }
 
         let context = LAContext()
@@ -174,16 +174,20 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
     }
 
     public func removeEnrollment(keyID: String) async {
-        Self.deleteBinding(tag: Self.tag(for: keyID))
+        Self.deleteBinding(keyID: keyID)
+    }
+
+    static func deleteBinding(keyID: String) {
+        deleteBinding(tag: tag(for: keyID))
     }
 
     /// Only the domain state identifies a changed biometric set; a refused signature has many causes.
     static func verifyBiometricSet(enrolled: Data, current: Data?) throws {
         guard let current else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.biometricSetUnavailable)
+            throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.biometricSetUnavailable))
         }
         guard current == enrolled else {
-            throw OryClientError.deviceAuthenticationBiometricsChanged
+            throw OryClientError.deviceAuthentication(.biometricsChanged)
         }
     }
 
@@ -201,9 +205,9 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
             [.privateKeyUsage, .biometryCurrentSet],
             &error
         ) else {
-            throw OryClientError.deviceAuthenticationFailed(
+            throw OryClientError.deviceAuthentication(.failed(
                 underlying: UnderlyingError(error!.takeRetainedValue() as Error)
-            )
+            ))
         }
         return access
     }
@@ -225,9 +229,9 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
 
         var error: Unmanaged<CFError>?
         guard SecKeyCreateRandomKey(attributes as CFDictionary, &error) != nil else {
-            throw OryClientError.deviceAuthenticationFailed(
+            throw OryClientError.deviceAuthentication(.failed(
                 underlying: UnderlyingError(error!.takeRetainedValue() as Error)
-            )
+            ))
         }
     }
 
@@ -235,18 +239,18 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
     /// prompt. The signature itself is discarded: the Secure Enclave refusing to sign is the gate.
     private static func sign(tag: String, context: LAContext) throws {
         guard let key = try copyKey(tag: tag, context: context) else {
-            throw OryClientError.deviceAuthenticationBiometricsChanged
+            throw OryClientError.deviceAuthentication(.biometricsChanged)
         }
         var nonce = Data(count: 32)
         let status = nonce.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard status == errSecSuccess else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.keychain(status: status))
+            throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.keychain(status: status)))
         }
         var error: Unmanaged<CFError>?
         guard SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, nonce as CFData, &error) != nil else {
-            throw OryClientError.deviceAuthenticationFailed(
+            throw OryClientError.deviceAuthentication(.failed(
                 underlying: UnderlyingError(error!.takeRetainedValue() as Error)
-            )
+            ))
         }
     }
 
@@ -259,21 +263,21 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
                 localizedReason: reason
             )
             guard succeeded else {
-                throw OryClientError.deviceAuthenticationCancelled
+                throw OryClientError.deviceAuthentication(.cancelled)
             }
         } catch let error as LAError {
             switch error.code {
             case .userCancel, .appCancel, .systemCancel, .userFallback:
-                throw OryClientError.deviceAuthenticationCancelled
+                throw OryClientError.deviceAuthentication(.cancelled)
             case .biometryNotAvailable, .biometryNotEnrolled, .biometryLockout:
-                throw OryClientError.deviceAuthenticationBiometricsUnavailable
+                throw OryClientError.deviceAuthentication(.biometricsUnavailable)
             default:
-                throw OryClientError.deviceAuthenticationFailed(underlying: UnderlyingError(error))
+                throw OryClientError.deviceAuthentication(.failed(underlying: UnderlyingError(error)))
             }
         } catch let error as OryClientError {
             throw error
         } catch {
-            throw OryClientError.deviceAuthenticationFailed(underlying: UnderlyingError(error))
+            throw OryClientError.deviceAuthentication(.failed(underlying: UnderlyingError(error)))
         }
     }
 
@@ -292,13 +296,13 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
         switch status {
         case errSecSuccess:
             guard let item, CFGetTypeID(item) == SecKeyGetTypeID() else {
-                throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.unexpectedItem)
+                throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.unexpectedItem))
             }
             return (item as! SecKey)
         case errSecItemNotFound:
             return nil
         default:
-            throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.keychain(status: status))
+            throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.keychain(status: status)))
         }
     }
 
@@ -311,7 +315,7 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
         ]
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.keychain(status: status))
+            throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.keychain(status: status)))
         }
     }
 
@@ -326,13 +330,13 @@ public struct OryLocalAuthenticationBiometricAuthenticator: OryBiometricAuthenti
         switch status {
         case errSecSuccess:
             guard let data = item as? Data else {
-                throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.unexpectedItem)
+                throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.unexpectedItem))
             }
             return data
         case errSecItemNotFound:
             return nil
         default:
-            throw OryClientError.deviceAuthenticationFailed(underlying: BiometricBindingError.keychain(status: status))
+            throw OryClientError.deviceAuthentication(.failed(underlying: BiometricBindingError.keychain(status: status)))
         }
     }
 

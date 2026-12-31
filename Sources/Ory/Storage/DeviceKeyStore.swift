@@ -30,15 +30,23 @@ public enum OryDeviceUserVerification: String, Sendable, Codable {
 ///
 /// Treat the value as opaque in a custom ``OryDeviceKeyStore``: persist and return it
 /// unchanged (it is `Codable`), and never alter its fields — ``OryClient`` owns their
-/// meaning.
+/// meaning. Decoding throws for a record in a format this version of the client does not know.
+/// Return `nil` from ``OryDeviceKeyStore/enrolledKey()`` then, so the user can enroll again:
+///
+/// ```swift
+/// func enrolledKey() async throws -> OryStoredDeviceKey? {
+///     guard let data = try readRecord() else { return nil }
+///     return try? JSONDecoder().decode(OryStoredDeviceKey.self, from: data)
+/// }
+/// ```
 public struct OryStoredDeviceKey: Sendable, Codable, Equatable {
 
     /// The layout this build writes and can read back.
     static let currentSchemaVersion = 2
 
-    /// The layout of this record. A store that reads a version it does not know treats the
-    /// record as absent, so an app downgrade — or a future change to what is persisted —
-    /// leads to re-enrollment instead of an unreadable state.
+    /// The layout of this record. A record with a version this build does not know fails to
+    /// decode, so an app downgrade — or a future change to what is persisted — leads to
+    /// re-enrollment instead of a misread key.
     public private(set) var schemaVersion: Int = OryStoredDeviceKey.currentSchemaVersion
 
     /// The server-side credential identifier, sent when signing in and removing the key.
@@ -71,6 +79,32 @@ public struct OryStoredDeviceKey: Sendable, Codable, Equatable {
         self.pinSecret = pinSecret
         self.userVerification = userVerification
         self.identityID = identityID
+    }
+}
+
+extension OryStoredDeviceKey {
+
+    /// Reads a key that this or an earlier version of the client stored.
+    ///
+    /// - Throws: A `DecodingError` when the record has a ``schemaVersion`` this version of the
+    ///   client does not know, or lacks a required value.
+    public init(from decoder: any Decoder) throws {
+        // Records outlive the build that wrote them. Read a property added later with
+        // `decodeIfPresent`: a throw on the missing key reads as "not enrolled" on every device.
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        guard schemaVersion == Self.currentSchemaVersion else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .schemaVersion,
+                in: container,
+                debugDescription: "Unknown device key record version \(schemaVersion)."
+            )
+        }
+        clientKeyID = try container.decode(String.self, forKey: .clientKeyID)
+        localKeyID = try container.decode(String.self, forKey: .localKeyID)
+        pinSecret = try container.decodeIfPresent(OryProtectedPINSecret.self, forKey: .pinSecret)
+        userVerification = try container.decode(OryDeviceUserVerification.self, forKey: .userVerification)
+        identityID = try container.decode(String.self, forKey: .identityID)
     }
 }
 
@@ -110,7 +144,8 @@ public protocol OryDeviceKeyStore: Sendable {
     /// with those operations; the scope does not make storage reads and writes atomic.
     var deviceOperationScope: String { get }
 
-    /// Returns the enrolled key, or `nil` when this device has no enrolled key.
+    /// Returns the enrolled key, or `nil` when this device has no enrolled key or its record
+    /// does not decode.
     func enrolledKey() async throws -> OryStoredDeviceKey?
 
     /// Stores the enrolled key, replacing any previously stored value.

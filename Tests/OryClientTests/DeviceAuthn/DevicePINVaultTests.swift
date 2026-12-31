@@ -1,4 +1,5 @@
 import CryptoKit
+import CryptoTokenKit
 import Foundation
 import OryTestDoubles
 import Testing
@@ -142,6 +143,83 @@ struct DevicePINVaultTests {
         } catch let error as OryClientError {
             #expect(error.isDeviceAuthenticationNotEnrolled)
         }
+    }
+
+    @Test("a damaged blob is structural and routes to re-enrollment")
+    func damagedBlobRoutesToReEnrollment() throws {
+        let protected = try vault.protect(pinSecret: Data(repeating: 4, count: 32), pinString: "1234")
+        var sealed = protected.sealed
+        sealed[sealed.count - 1] ^= 0x01
+        let damaged = OryProtectedPINSecret(
+            version: protected.version,
+            salt: protected.salt,
+            iv: protected.iv,
+            opsLimit: protected.opsLimit,
+            memLimit: protected.memLimit,
+            sealingKeyTag: protected.sealingKeyTag,
+            sealed: sealed
+        )
+
+        do {
+            _ = try vault.unlock(damaged, pinString: "1234")
+            Issue.record("expected unlock of a damaged blob to throw")
+        } catch let error as OryClientError {
+            #expect(error.isDeviceAuthenticationNotEnrolled)
+        }
+    }
+
+    @Test("material in a format this build does not know routes to re-enrollment", arguments: [0, 2])
+    func unknownVersionRoutesToReEnrollment(version: Int) throws {
+        // Given intact material whose sealing key is present, marked with another version
+        let protected = try vault.protect(pinSecret: Data(repeating: 4, count: 32), pinString: "1234")
+        let otherVersion = OryProtectedPINSecret(
+            version: version,
+            salt: protected.salt,
+            iv: protected.iv,
+            opsLimit: protected.opsLimit,
+            memLimit: protected.memLimit,
+            sealingKeyTag: protected.sealingKeyTag,
+            sealed: protected.sealed
+        )
+
+        // When / Then unlocking it does not guess the recipe
+        do {
+            _ = try vault.unlock(otherVersion, pinString: "1234")
+            Issue.record("expected unlock of an unknown version to throw")
+        } catch let error as OryClientError {
+            #expect(error.isDeviceAuthenticationNotEnrolled)
+        }
+    }
+
+    @Test(
+        "an unwrap a later attempt can get past keeps the enrollment",
+        arguments: [
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed)),
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecNotAvailable)),
+            NSError(domain: TKErrorDomain, code: TKError.Code.communicationError.rawValue),
+            NSError(domain: TKErrorDomain, code: TKError.Code.authenticationNeeded.rawValue),
+        ]
+    )
+    func transientUnwrapFailureKeepsEnrollment(error: NSError) {
+        #expect(DevicePINVault.unwrapFailure(cfError(error)).isDeviceAuthenticationFailed)
+    }
+
+    @Test(
+        "an unwrap no later attempt can get past routes to re-enrollment",
+        arguments: [
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode)),
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecParam)),
+            NSError(domain: TKErrorDomain, code: TKError.Code.corruptedData.rawValue),
+            NSError(domain: TKErrorDomain, code: TKError.Code.objectNotFound.rawValue),
+        ]
+    )
+    func permanentUnwrapFailureRoutesToReEnrollment(error: NSError) {
+        #expect(DevicePINVault.unwrapFailure(cfError(error)).isDeviceAuthenticationNotEnrolled)
+    }
+
+    /// Xcode 26 does not convert `NSError` to `CFError` with `as`.
+    private func cfError(_ error: NSError) -> CFError {
+        CFErrorCreate(nil, error.domain as CFString, error.code, nil)
     }
 
     @Test("deleteSealingKey removes the key behind the artifacts")

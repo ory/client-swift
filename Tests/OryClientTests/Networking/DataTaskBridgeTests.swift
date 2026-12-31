@@ -86,6 +86,87 @@ struct DataTaskBridgeTests {
     private func isCancelled(_ error: any Error) -> Bool {
         (error as? URLError)?.code == .cancelled
     }
+
+    // The client turns the bridge's `URLError.cancelled` into `CancellationError` only when the
+    // calling task was cancelled.
+
+    private struct ProbeRequest: FrontendRequest {
+        let url: URL
+        var method: HTTPMethod { .get }
+        var target: RequestTarget { .url(url) }
+        var authorization: RequestAuthorization { .none }
+        typealias Response = Probe
+    }
+
+    private struct Probe: Decodable, Sendable {}
+
+    @Test("A client call whose task is cancelled throws CancellationError", arguments: [HTTPTransport.automatic, .legacyDataTask])
+    func clientCancellation(transport: HTTPTransport) async throws {
+        // Given
+        StubURLProtocol.stub = .hanging
+        let client = URLSessionHTTPClient(baseURL: url, urlSession: makeSession(), transport: transport)
+        let request = ProbeRequest(url: url)
+
+        // When
+        let inFlight = Task { try await client.send(request) }
+        try await StubURLProtocol.waitUntilLoading()
+        inFlight.cancel()
+
+        // Then
+        await #expect(throws: CancellationError.self) { _ = try await inFlight.value }
+    }
+
+    private final class FailureSpy: OryNetworkObserver, @unchecked Sendable {
+        private let lock = NSLock()
+        private var errors: [any Error] = []
+        var failures: [any Error] { lock.withLock { errors } }
+
+        func clientDidFail(_ request: OryNetworkRequest, error: any Error & Sendable) {
+            lock.withLock { errors.append(error) }
+        }
+    }
+
+    @Test(
+        "A connection cancelled because of the pins has its own error, also for the observer",
+        arguments: [HTTPTransport.automatic, .legacyDataTask]
+    )
+    func refusedPublicKey(transport: HTTPTransport) async throws {
+        // Given
+        StubURLProtocol.stub = .failing(URLError(.cancelled))
+        let observer = FailureSpy()
+        let client = URLSessionHTTPClient(
+            baseURL: url,
+            urlSession: makeSession(),
+            pinnedPublicKeys: ["WxHQ42z+oVC2Fn54e/zLzU0EZesxbT2X1k2u0H1+eZo="],
+            transport: transport,
+            observer: observer
+        )
+
+        // When / Then
+        await #expect {
+            _ = try await client.send(ProbeRequest(url: url))
+        } throws: { error in
+            guard case let OryClientError.network(underlying) = error else { return false }
+            return underlying is OryCertificatePinningError
+        }
+        #expect(observer.failures.count == 1)
+        #expect(observer.failures.first is OryCertificatePinningError)
+    }
+
+    @Test("A URLError.cancelled without a cancelled task stays a network error")
+    func clientCancelledByURLSession() async throws {
+        // Given
+        StubURLProtocol.stub = .failing(URLError(.cancelled))
+        let client = URLSessionHTTPClient(baseURL: url, urlSession: makeSession())
+
+        // When / Then
+        await #expect {
+            _ = try await client.send(ProbeRequest(url: url))
+        } throws: { error in
+            guard case let OryClientError.network(underlying) = error else { return false }
+            return (underlying as? URLError)?.code == .cancelled
+        }
+    }
 }
 
 /// Answers requests from a process-wide stub. Responses are delivered synchronously from

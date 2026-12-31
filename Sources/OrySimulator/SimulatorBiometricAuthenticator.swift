@@ -32,7 +32,7 @@ public struct SimulatorBiometricAuthenticator: OryBiometricAuthenticator {
         case success
 
         /// The prompt is declined, throwing
-        /// ``OryClientError/deviceAuthenticationCancelled`` — as if the user cancelled.
+        /// ``OryDeviceAuthenticationError/cancelled`` — as if the user cancelled.
         case cancelled
     }
 
@@ -93,13 +93,13 @@ public struct SimulatorBiometricAuthenticator: OryBiometricAuthenticator {
     private func prompt() async throws {
         await recorder.record()
         guard isAvailable else {
-            throw OryClientError.deviceAuthenticationBiometricsUnavailable
+            throw OryClientError.deviceAuthentication(.biometricsUnavailable)
         }
         switch outcome {
         case .success:
             return
         case .cancelled:
-            throw OryClientError.deviceAuthenticationCancelled
+            throw OryClientError.deviceAuthentication(.cancelled)
         }
     }
 }

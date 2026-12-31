@@ -99,10 +99,13 @@ enum FlowMapper {
             actions: parsed.actions,
             requestedAAL: requestedAAL,
             isRefresh: isRefresh,
-            firstFactorDeviceMethods: firstFactorDeviceMethods(options: parsed.values["deviceauthn_options"]),
+            firstFactorDeviceMethods: DeviceAuthnOptionsMapper.firstFactorMethods(
+                options: parsed.values[DeviceAuthnOptionsMapper.nodeName]
+            ) ?? [],
             activeMethod: activeMethod,
             state: state,
             submittedIdentifier: parsed.submittedIdentifier,
+            requiresCaptcha: ui.nodes.contains { OryNodeGroup(rawValue: $0.group) == .captcha },
             submission: OrySubmission(
                 action: URL(string: ui.action) ?? OrySubmission.placeholder.action,
                 method: ui.method,
@@ -110,29 +113,6 @@ enum FlowMapper {
                 sendsSessionToken: sendsSessionToken
             )
         )
-    }
-
-    private struct DeviceAuthnOptions: Decodable {
-        let firstFactorUserVerification: [String: [String]]?
-
-        enum CodingKeys: String, CodingKey {
-            case firstFactorUserVerification = "first_factor_user_verification"
-        }
-    }
-
-    /// Reads the iOS entry of the `first_factor_user_verification` list that the hidden
-    /// `deviceauthn_options` node carries as a JSON string.
-    private static func firstFactorDeviceMethods(options: String?) -> Set<OryDeviceAuthenticationMethod> {
-        guard let options,
-              let decoded = try? JSONDecoder().decode(DeviceAuthnOptions.self, from: Data(options.utf8))
-        else { return [] }
-        return Set((decoded.firstFactorUserVerification?["iOS"] ?? []).compactMap { verification in
-            switch verification {
-            case "pin": .pin
-            case "platform": .biometric
-            default: nil
-            }
-        })
     }
 
     // MARK: - UI container parsing
@@ -160,14 +140,20 @@ enum FlowMapper {
                     // when pressed.
                     result.actions.append(field)
                 } else if field.kind == .hidden {
-                    // Hidden fields are carried for submission but never rendered.
-                    result.values[field.name.rawValue] = field.value ?? ""
+                    // Hidden fields are carried for submission but never rendered. Kratos can send
+                    // several of one name, such as one identifier per address of a second-factor
+                    // code step, and reads the first, as a browser submits it.
+                    if result.values[field.name.rawValue] == nil {
+                        result.values[field.name.rawValue] = field.value ?? ""
+                    }
                     // Ory hides the identifier input once an identifier-first login is past its first step.
                     if field.group == .identifierFirst, field.name == .identifier, let value = field.value, !value.isEmpty {
                         result.submittedIdentifier = value
                     }
                 } else {
-                    result.values[field.name.rawValue] = field.value ?? ""
+                    if result.values[field.name.rawValue] == nil {
+                        result.values[field.name.rawValue] = field.value ?? ""
+                    }
                     result.nodes.append(
                         OryNode(id: field.name.rawValue, group: group(node), messages: messages, content: .input(field))
                     )
@@ -223,7 +209,9 @@ enum FlowMapper {
             isDisabled: input.disabled,
             autocomplete: input.autocomplete.map(OryInputField.Autocomplete.init(rawValue:)),
             options: (input.options ?? []).map { OryInputField.Option(value: stringValue($0.value) ?? "") },
-            group: group
+            group: group,
+            maxLength: input.maxlength.map(Int.init),
+            inputMode: input.inputmode.map(OryInputField.InputMode.init(rawValue:))
         )
     }
 

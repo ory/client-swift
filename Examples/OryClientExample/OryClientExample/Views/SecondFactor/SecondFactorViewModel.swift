@@ -38,16 +38,25 @@ final class SecondFactorViewModel {
         isPINEnrolled = enrollment == .enrolled(.pin)
         isBiometricEnrolled = enrollment == .enrolled(.platform)
         if enrollment == .notEnrolled {
-            secondFactorLogin = LoginViewModel(
-                client: client,
-                options: OryLoginFlowOptions(aal: .aal2),
-                onSignedIn: onVerified,
-                onForgotPassword: {},
-                onDismiss: onCancel
-            )
+            offerOtherFactors()
         }
         isLoaded = true
     }
+
+    private func offerOtherFactors() {
+        secondFactorLogin = LoginViewModel(
+            client: client,
+            options: OryLoginFlowOptions(aal: .aal2),
+            onSignedIn: onVerified,
+            onForgotPassword: {},
+            onDismiss: onCancel
+        )
+    }
+
+    /// The step-up failures after which this device's key cannot verify the signed-in account.
+    private static let unusableKeyErrors: [OryDeviceAuthenticationError] = [
+        .keyNotRegistered, .reenrollmentRequired, .enrolledForAnotherAccount, .biometricsChanged, .notEnrolled,
+    ]
 
     /// Step up with this device's key. `OryClient` prompts biometrics for a biometric key and
     /// signs silently for a plain one.
@@ -68,8 +77,12 @@ final class SecondFactorViewModel {
         do {
             let authenticated = try await operation()
             onVerified(authenticated.session)
-        } catch OryClientError.deviceAuthenticationInvalidPIN {
+        } catch OryClientError.deviceAuthentication(.invalidPIN) {
             errorMessage = "That PIN is incorrect. Please try again."
+        } catch let OryClientError.deviceAuthentication(reason)
+            where Self.unusableKeyErrors.contains(reason) {
+            errorMessage = OryClientError.deviceAuthentication(reason).localizedDescription
+            offerOtherFactors()
         } catch {
             errorMessage = error.localizedDescription
         }

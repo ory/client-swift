@@ -40,6 +40,17 @@ struct LiveDeviceAuthnRepositoryTests {
         #expect(challenge.nonce == Data("nonce".utf8))
         let request = await network.lastRequest
         #expect(request?.sessionToken == nil)
+        // A flow without the options node carries no first-factor list.
+        #expect(challenge.firstFactorMethods == nil)
+    }
+
+    @Test("createDeviceFirstFactorLoginChallenge carries the flow's first-factor list")
+    func firstFactorChallengeCarriesList() async throws {
+        let (repository, _) = makeRepository(data: Fixture.loginFlowDeviceAuthnFirstFactor, status: 200)
+
+        let challenge = try await repository.createDeviceFirstFactorLoginChallenge()
+
+        #expect(challenge.firstFactorMethods == [.pin, .biometric])
     }
 
     @Test("createDeviceLoginChallenge throws deviceAuthenticationNotEnabled when the flow carries no nonce")
@@ -50,7 +61,7 @@ struct LiveDeviceAuthnRepositoryTests {
         do {
             _ = try await repository.createDeviceLoginChallenge(sessionToken: "tok")
             Issue.record("expected to throw")
-        } catch OryClientError.deviceAuthenticationNotEnabled {
+        } catch OryClientError.deviceAuthentication(.notEnabled) {
             // Expected.
         }
     }
@@ -222,6 +233,20 @@ struct LiveDeviceAuthnRepositoryTests {
         #expect(listing.keys[1].state == "locked")
         let request = await network.lastRequest
         #expect(request?.sessionToken == "tok")
+
+        // And the listing names its account and every key the flow can remove.
+        #expect(listing.identityID == "identity-1")
+        #expect(listing.keyIDs == ["key-abc", "key-locked", "key-android", "key-future"])
+    }
+
+    @Test("listDeviceKeys says nothing about which keys exist when the flow has no device-authn form")
+    func listDeviceKeysWithoutDeviceAuthn() async throws {
+        let (repository, _) = makeRepository(data: Fixture.settingsFlow, status: 200)
+
+        let listing = try await repository.listDeviceKeys(sessionToken: "tok")
+
+        #expect(listing.keys.isEmpty)
+        #expect(listing.keyIDs == nil)
     }
 
     // MARK: - Removal

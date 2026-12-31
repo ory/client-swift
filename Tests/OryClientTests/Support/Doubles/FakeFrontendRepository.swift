@@ -8,6 +8,7 @@ actor FakeFrontendRepository: ElementsConfigurationRepository, SessionRepository
 
     private let currentSessionResult: Result<OrySession, OryClientError>
     private let revokeSessionResult: Result<Void, OryClientError>
+    private let revokeSessionError: (any Error & Sendable)?
     private let elementsConfigurationResult: Result<OryElementsConfiguration, OryClientError>
     private let createLoginFlowResult: Result<OryFlow, OryClientError>
     private let getLoginFlowResult: Result<OryFlow, OryClientError>
@@ -40,6 +41,11 @@ actor FakeFrontendRepository: ElementsConfigurationRepository, SessionRepository
     private let rotatedPINSecretToSeal: Data
     /// The keys `listDeviceKeys` reports, as the server would list them in the settings flow.
     private let deviceKeyRecords: [DeviceKeyRecord]
+    private let deviceListIdentityID: String
+    /// Whether the listing's settings flow renders the device-authn form, so its key ids are complete.
+    private let listsDeviceKeyIDs: Bool
+    /// Runs while `listDeviceKeys` is in flight.
+    private let duringDeviceList: @Sendable () async throws -> Void
     private let afterDeviceMutation: @Sendable () async throws -> Void
     /// Runs while `currentSession` or `submitDeviceLogin` is in flight, so a test can interleave
     /// another client call with the request.
@@ -60,8 +66,9 @@ actor FakeFrontendRepository: ElementsConfigurationRepository, SessionRepository
     private(set) var firstFactorHadPINProof: Bool?
 
     init(
-        currentSession: Result<OrySession, OryClientError> = .failure(.notAuthenticated),
+        currentSession: Result<OrySession, OryClientError> = .success(Sample.session(assuranceLevel: .aal2)),
         revokeSession: Result<Void, OryClientError> = .success(()),
+        revokeSessionError: (any Error & Sendable)? = nil,
         elementsConfiguration: Result<OryElementsConfiguration, OryClientError> = .failure(.notAuthenticated),
         createLoginFlow: Result<OryFlow, OryClientError> = .failure(.notAuthenticated),
         getLoginFlow: Result<OryFlow, OryClientError> = .failure(.notAuthenticated),
@@ -89,6 +96,9 @@ actor FakeFrontendRepository: ElementsConfigurationRepository, SessionRepository
         concurrentEnrollmentKeyIDs: Set<String> = [],
         rotatedPINSecretToSeal: Data = Data(repeating: 7, count: 32),
         deviceKeyRecords: [DeviceKeyRecord] = [],
+        deviceListIdentityID: String = "identity-1",
+        listsDeviceKeyIDs: Bool = true,
+        duringDeviceList: @escaping @Sendable () async throws -> Void = {},
         afterDeviceMutation: @escaping @Sendable () async throws -> Void = {},
         duringCurrentSession: @escaping @Sendable () async throws -> Void = {},
         duringDeviceLogin: @escaping @Sendable () async throws -> Void = {}
@@ -96,9 +106,13 @@ actor FakeFrontendRepository: ElementsConfigurationRepository, SessionRepository
         self.duringCurrentSession = duringCurrentSession
         self.duringDeviceLogin = duringDeviceLogin
         self.deviceKeyRecords = deviceKeyRecords
+        self.deviceListIdentityID = deviceListIdentityID
+        self.listsDeviceKeyIDs = listsDeviceKeyIDs
+        self.duringDeviceList = duringDeviceList
         self.afterDeviceMutation = afterDeviceMutation
         self.currentSessionResult = currentSession
         self.revokeSessionResult = revokeSession
+        self.revokeSessionError = revokeSessionError
         self.elementsConfigurationResult = elementsConfiguration
         self.createLoginFlowResult = createLoginFlow
         self.getLoginFlowResult = getLoginFlow
@@ -141,6 +155,7 @@ actor FakeFrontendRepository: ElementsConfigurationRepository, SessionRepository
     func revokeSession(sessionToken: String) async throws {
         receivedSessionToken = sessionToken
         submitCallCount += 1
+        if let revokeSessionError { throw revokeSessionError }
         try revokeSessionResult.get()
     }
 
@@ -249,7 +264,13 @@ actor FakeFrontendRepository: ElementsConfigurationRepository, SessionRepository
 
     func listDeviceKeys(sessionToken: String) async throws -> DeviceKeyListing {
         receivedSessionToken = sessionToken
-        return DeviceKeyListing(submitURL: try removalFlowResult.get(), keys: deviceKeyRecords)
+        try await duringDeviceList()
+        return DeviceKeyListing(
+            submitURL: try removalFlowResult.get(),
+            keys: deviceKeyRecords,
+            identityID: deviceListIdentityID,
+            keyIDs: listsDeviceKeyIDs ? Set(deviceKeyRecords.map(\.clientKeyID)) : nil
+        )
     }
 
     func submitDeviceRemoval(url: URL, sessionToken: String, clientKeyID: String) async throws {
@@ -333,8 +354,12 @@ extension DeviceEnrollmentChallenge {
 }
 
 extension DeviceLoginChallenge {
-    static func fake() -> DeviceLoginChallenge {
-        DeviceLoginChallenge(submitURL: URL(string: "https://ory.test/login")!, nonce: Data("nonce".utf8))
+    static func fake(firstFactorMethods: Set<OryDeviceAuthenticationMethod>? = nil) -> DeviceLoginChallenge {
+        DeviceLoginChallenge(
+            submitURL: URL(string: "https://ory.test/login")!,
+            nonce: Data("nonce".utf8),
+            firstFactorMethods: firstFactorMethods
+        )
     }
 }
 

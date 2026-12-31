@@ -48,7 +48,7 @@ A great way to start a conversation is via
 ## FAQ
 
 - I am new to the community. Where can I find the
-  [Ory Community Code of Conduct?](https://github.com/ory/client-swift/blob/master/CODE_OF_CONDUCT.md)
+  [Ory Community Code of Conduct?](https://github.com/ory/client-swift/blob/main/CODE_OF_CONDUCT.md)
 
 - I have a question. Where can I get
   [answers to questions regarding Ory Swift SDK?](#communication)
@@ -166,18 +166,18 @@ Once a maintainer has agreed that a pull request is the right next step, open on
 GitHub account; if you are unclear on this process, see GitHub's documentation on
 [forking](https://help.github.com/articles/fork-a-repo) and
 [pull requests](https://help.github.com/articles/using-pull-requests). Pull
-requests should be targeted at the `master` branch. Before creating a pull
+requests should be targeted at the `main` branch. Before creating a pull
 request, go through this checklist:
 
-1. Create a feature branch off of `master` so that changes do not get mixed up.
+1. Create a feature branch off of `main` so that changes do not get mixed up.
 1. [Rebase](http://git-scm.com/book/en/Git-Branching-Rebasing) your local
-   changes against the `master` branch.
+   changes against the `main` branch.
 1. Run the full project test suite with the `go test -tags sqlite ./...` (or
    equivalent) command and confirm that it passes.
 1. Run `make format`
 1. Add a descriptive prefix to commits. This ensures a uniform commit history
    and helps structure the changelog. Please refer to this
-   [Conventional Commits configuration](https://github.com/ory/client-swift/blob/master/.github/workflows/conventional_commits.yml)
+   [Conventional Commits configuration](https://github.com/ory/client-swift/blob/main/.github/workflows/conventional_commits.yml)
    for the list of accepted prefixes. You can read more about the Conventional
    Commit specification
    [at their site](https://www.conventionalcommits.org/en/v1.0.0/).
@@ -271,12 +271,12 @@ git clone git@github.com:ory/client-swift.git
 # Next you add a git remote that is your fork:
 git remote add fork git@github.com:<YOUR-GITHUB-USERNAME-HERE>/client-swift.git
 
-# Next you fetch the latest changes from origin for master:
+# Next you fetch the latest changes from origin for main:
 git fetch origin
-git checkout master
+git checkout main
 git pull --rebase
 
-# Next you create a new feature branch off of master:
+# Next you create a new feature branch off of main:
 git checkout my-feature-branch
 
 # Now you do your work and commit your changes:
@@ -294,7 +294,7 @@ Now go to the project's GitHub Pull Request page and click "New pull request"
 Whether you are a regular contributor or a newcomer, we care about making this
 community a safe place for you and we've got your back.
 
-[Ory Community Code of Conduct](https://github.com/ory/client-swift/blob/master/CODE_OF_CONDUCT.md)
+[Ory Community Code of Conduct](https://github.com/ory/client-swift/blob/main/CODE_OF_CONDUCT.md)
 
 We welcome discussion about creating a welcoming, safe, and productive
 environment for the community. If you have any questions, feedback, or concerns

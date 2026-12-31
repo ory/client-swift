@@ -1,0 +1,16 @@
+{
+  "clientKeyID": "client-key-1",
+  "identityID": "identity-1",
+  "localKeyID": "local-key-1",
+  "pinSecret": {
+    "iv": "9jwOx+W2oOtO0tqZx99f1A==",
+    "memLimit": 67108864,
+    "opsLimit": 2,
+    "salt": "IlIocgVu9jnQxNCL9naNHQ==",
+    "sealed": "BP2fkeavIQ8U0x7Fdhx1RmiZM89ipXiVRuxR7vD/OqLlJ90GUBFbcJ+9AMyJwvXYxXSXIQmvANA9CiklVKLKUWknHwoCKob+0oZeaIl08ynDb7quRtX0gx+uNIqAOWgFsQEF8naBhQw9sgfeLivyrPg=",
+    "sealingKeyTag": "com.ory.client.deviceauthn.pin-sealing.CCE1831E-7F63-4970-8748-187DBB6E9DCE",
+    "version": 1
+  },
+  "schemaVersion": 2,
+  "userVerification": "pin"
+}

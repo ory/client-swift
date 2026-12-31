@@ -17,6 +17,9 @@ enum HTTPHeader {
 
     /// Names the client package, its version, and the OS, with the value from ``ClientIdentification``.
     static let oryClient = "Ory-Client"
+
+    /// The random ID of this app install, from ``InstallationIDStore``.
+    static let installationID = "Ory-Client-Installation-Id"
 }
 
 /// Media types used by the client.

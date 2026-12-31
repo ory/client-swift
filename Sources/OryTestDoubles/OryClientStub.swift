@@ -16,11 +16,26 @@ import Ory
 ///
 /// #expect(await stub.currentSessionCallCount == 1)
 /// ```
+///
+/// ``authenticationState`` and ``currentAuthenticationState`` report only what you set: the stub
+/// does not change them when a call such as ``logout()`` succeeds. Start from
+/// `authenticationState:` and drive changes with ``setAuthenticationState(_:)``:
+///
+/// ```swift
+/// let stub = OryClientStub(authenticationState: .signedIn(OrySignedInState(pendingStep: .secondFactor)))
+/// let observing = Task { await viewModel.observeAuthentication() }
+///
+/// await stub.setAuthenticationState(.signedOut)
+/// // Assert that the view model returned to sign-in, then:
+/// observing.cancel()
+/// ```
 public actor OryClientStub: OryClientProtocol {
 
     private let deviceAuthenticationAvailable: Bool
     private let deviceAuthnMethods: Set<OryDeviceAuthenticationMethod>
     private let biometry: OryBiometryType
+    private var authenticationStateValue: OryAuthenticationState
+    private var authenticationStateSubscribers: [UUID: AsyncStream<OryAuthenticationState>.Continuation] = [:]
     private var currentSessionResult: Result<OrySession, OryClientError>
     private var logoutResult: Result<Void, OryClientError>
     private var elementsConfigurationResult: Result<OryElementsConfiguration, OryClientError>
@@ -40,7 +55,7 @@ public actor OryClientStub: OryClientProtocol {
     private var getSettingsFlowResult: Result<OryFlow, OryClientError>
     private var submitSettingsFlowResult: Result<OryFlowResult<OrySettingsResult>, OryClientError>
     private var deviceEnrollmentResult: Result<OryDeviceEnrollmentState, OryClientError>
-    private var enrollDeviceResult: Result<Void, OryClientError>
+    private var enrollDeviceResult: Result<OryAuthenticatedSession, OryClientError>
     private var authenticateWithDeviceResult: Result<OryAuthenticatedSession, OryClientError>
     private var loginWithDeviceResult: Result<OryAuthenticatedSession, OryClientError>
     private var removeDeviceResult: Result<Void, OryClientError>
@@ -83,12 +98,14 @@ public actor OryClientStub: OryClientProtocol {
     private var lastRequestedLoginFlowID: String?
     private var lastLoginFlowOptions: OryLoginFlowOptions?
 
-    /// Creates a stub. Each result defaults to throwing ``OryClientError/notAuthenticated``.
+    /// Creates a stub. Each result defaults to throwing ``OryClientError/notAuthenticated``, and
+    /// ``authenticationState`` starts at ``OryAuthenticationState/signedOut``.
     public init(
         deviceAuthenticationAvailable: Bool = true,
         availableDeviceAuthenticationMethods: Set<OryDeviceAuthenticationMethod> = [.pin, .biometric],
         biometryType: OryBiometryType = .faceID,
         pinPolicy: OryPINPolicy = .default,
+        authenticationState: OryAuthenticationState = .signedOut,
         currentSessionResult: Result<OrySession, OryClientError> = .failure(.notAuthenticated),
         logoutResult: Result<Void, OryClientError> = .success(()),
         elementsConfigurationResult: Result<OryElementsConfiguration, OryClientError> = .failure(.notAuthenticated),
@@ -108,7 +125,7 @@ public actor OryClientStub: OryClientProtocol {
         getSettingsFlowResult: Result<OryFlow, OryClientError> = .failure(.notAuthenticated),
         submitSettingsFlowResult: Result<OryFlowResult<OrySettingsResult>, OryClientError> = .failure(.notAuthenticated),
         deviceEnrollmentResult: Result<OryDeviceEnrollmentState, OryClientError> = .success(.notEnrolled),
-        enrollDeviceResult: Result<Void, OryClientError> = .success(()),
+        enrollDeviceResult: Result<OryAuthenticatedSession, OryClientError> = .failure(.notAuthenticated),
         authenticateWithDeviceResult: Result<OryAuthenticatedSession, OryClientError> = .failure(.notAuthenticated),
         loginWithDeviceResult: Result<OryAuthenticatedSession, OryClientError> = .failure(.notAuthenticated),
         removeDeviceResult: Result<Void, OryClientError> = .success(()),
@@ -120,6 +137,7 @@ public actor OryClientStub: OryClientProtocol {
         self.deviceAuthnMethods = availableDeviceAuthenticationMethods
         self.biometry = biometryType
         self.pinPolicy = pinPolicy
+        self.authenticationStateValue = authenticationState
         self.currentSessionResult = currentSessionResult
         self.logoutResult = logoutResult
         self.elementsConfigurationResult = elementsConfigurationResult
@@ -149,6 +167,20 @@ public actor OryClientStub: OryClientProtocol {
     }
 
     // MARK: - Configuration
+
+    /// Sets the authentication state and sends it to every ``authenticationState`` stream, unless
+    /// it equals the current state, as ``OryClient`` does.
+    public func setAuthenticationState(_ state: OryAuthenticationState) {
+        guard state != authenticationStateValue else {
+            return
+        }
+        authenticationStateValue = state
+        for (id, subscriber) in authenticationStateSubscribers {
+            if case .terminated = subscriber.yield(state) {
+                authenticationStateSubscribers[id] = nil
+            }
+        }
+    }
 
     /// Sets the result the next call to ``currentSession()`` returns.
     public func setCurrentSessionResult(_ result: Result<OrySession, OryClientError>) {
@@ -246,7 +278,7 @@ public actor OryClientStub: OryClientProtocol {
     }
 
     /// Sets the result the next call to ``enrollDevice(name:protection:)`` returns.
-    public func setEnrollDeviceResult(_ result: Result<Void, OryClientError>) {
+    public func setEnrollDeviceResult(_ result: Result<OryAuthenticatedSession, OryClientError>) {
         enrollDeviceResult = result
     }
 
@@ -405,6 +437,20 @@ public actor OryClientStub: OryClientProtocol {
     /// ``resetDevicePIN(newPin:)`` return their configured results.
     public nonisolated let pinPolicy: OryPINPolicy
 
+    public var currentAuthenticationState: OryAuthenticationState {
+        authenticationStateValue
+    }
+
+    public nonisolated var authenticationState: AsyncStream<OryAuthenticationState> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { subscriber in
+            let id = UUID()
+            subscriber.onTermination = { _ in
+                Task { await self.removeAuthenticationStateSubscriber(id) }
+            }
+            Task { await self.addAuthenticationStateSubscriber(id, subscriber) }
+        }
+    }
+
     public func currentSession() async throws -> OrySession {
         currentSessionCalls += 1
         return try currentSessionResult.get()
@@ -532,7 +578,7 @@ public actor OryClientStub: OryClientProtocol {
         return try deviceEnrollmentResult.get()
     }
 
-    public func enrollDevice(name: String, protection: OryDeviceProtection) async throws {
+    public func enrollDevice(name: String, protection: OryDeviceProtection) async throws -> OryAuthenticatedSession {
         enrollDeviceCalls += 1
         lastEnrolledDeviceName = name
         lastEnrolledDeviceProtection = protection
@@ -541,7 +587,7 @@ public actor OryClientStub: OryClientProtocol {
         } else {
             lastPIN = nil
         }
-        try enrollDeviceResult.get()
+        return try enrollDeviceResult.get()
     }
 
     public func authenticateWithDevice(pin: String?) async throws -> OryAuthenticatedSession {
@@ -581,5 +627,19 @@ public actor OryClientStub: OryClientProtocol {
     public func forgetDevice() async throws {
         forgetDeviceCalls += 1
         try forgetDeviceResult.get()
+    }
+
+    private func addAuthenticationStateSubscriber(
+        _ id: UUID,
+        _ subscriber: AsyncStream<OryAuthenticationState>.Continuation
+    ) {
+        guard case .enqueued = subscriber.yield(authenticationStateValue) else {
+            return
+        }
+        authenticationStateSubscribers[id] = subscriber
+    }
+
+    private func removeAuthenticationStateSubscriber(_ id: UUID) {
+        authenticationStateSubscribers[id] = nil
     }
 }

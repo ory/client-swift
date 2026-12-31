@@ -19,11 +19,12 @@ extension LiveFrontendRepository {
         switch response.status {
         case 200..<300, 400:
             // Both statuses return the flow; completion is signaled by its state.
-            let dto = try response.decode(OrySDKAPI.VerificationFlow.self)
+            let dto = try gateway.decodedFlow(response, as: OrySDKAPI.VerificationFlow.self)
             if dto.state == .passedChallenge {
                 return .completed
             }
-            return .pending(FlowMapper.verification(dto))
+            let flow = FlowMapper.verification(dto)
+            return .pending(response.status == 400 ? try rejectingCaptcha(flow) : flow)
         default:
             throw gateway.error(from: response)
         }

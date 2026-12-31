@@ -1,5 +1,5 @@
 {
-  "originHash" : "ee909dd13f55710ae1b7d5905093a164191aa11985860d9dc6240cfe38b32ddd",
+  "originHash" : "6ec511200c144abe7cf84183f8ff032cc4f45b8f9d17936b7d9771962facc7b8",
   "pins" : [
     {
       "identity" : "flowstacks",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-certificates.git",
       "state" : {
-        "revision" : "eaa10d47d19919979dd8df22ff4fd6349b1108d4",
-        "version" : "1.19.2"
+        "revision" : "a102c24bf341dccda049ee9123036bd6331c30c4",
+        "version" : "1.23.1"
       }
     },
     {
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jedisct1/swift-sodium.git",
       "state" : {
-        "revision" : "cfd195c76882aa9b997560ca7cb95d72fbf5db00",
-        "version" : "0.11.0"
+        "revision" : "19d6edbb70bce36891993518cd399a043153007a",
+        "version" : "0.12.0"
       }
     }
   ],

@@ -147,6 +147,51 @@ struct OryClientTests {
         #expect(try await storage.sessionToken() == nil)
     }
 
+    @Test("Given a revoke cancelled with its task, when logging out, then the token is cleared and the cancellation rethrown")
+    func logoutClearsThenThrowsOnCancellation() async throws {
+        // Given
+        let storage = InMemorySessionStorage(initialToken: "ory_st_live")
+        let frontend = FakeFrontendRepository(revokeSessionError: CancellationError())
+        let client = OryClient(storage: storage, frontend: frontend, deviceAuthn: frontend)
+
+        // When / Then
+        await #expect(throws: CancellationError.self) {
+            try await client.logout()
+        }
+        #expect(try await storage.sessionToken() == nil)
+    }
+
+    @Test("logout clears a token it cannot read, then throws the read error")
+    func logoutClearsUnreadableToken() async throws {
+        // Given
+        let storage = UnreadableSessionStorage()
+        let frontend = FakeFrontendRepository()
+        let client = OryClient(storage: storage, frontend: frontend, deviceAuthn: frontend)
+
+        // When / Then
+        await #expect(throws: OryClientError.storage(underlying: OryKeychainError.unexpectedData)) {
+            try await client.logout()
+        }
+        #expect(await storage.clearCount == 1)
+        #expect(await frontend.submitCallCount == 0)
+        #expect(await client.currentAuthenticationState == .signedOut)
+    }
+
+    @Test("logout throws the clear error when the token can be neither read nor cleared")
+    func logoutReportsFailedClear() async throws {
+        // Given
+        let clearError = OryKeychainError.unhandled(status: errSecInteractionNotAllowed)
+        let frontend = FakeFrontendRepository()
+        let client = OryClient(
+            storage: UnreadableSessionStorage(clearError: clearError), frontend: frontend, deviceAuthn: frontend
+        )
+
+        // When / Then
+        await #expect(throws: OryClientError.storage(underlying: clearError)) {
+            try await client.logout()
+        }
+    }
+
     @Test("submitLoginFlow success stores the returned token and returns the session")
     func submitStoresToken() async throws {
         // Given
@@ -463,6 +508,30 @@ struct OryClientTests {
         #expect(settings.verification == nil)
     }
 
+    @Test("submitSettingsFlow reports the section the user changed", arguments: [
+        OryInputField(name: .method, kind: .submit, value: "password", group: .password),
+        OryInputField(name: .method, kind: .submit, value: "profile", group: .profile),
+        OryInputField(name: OryFieldName(rawValue: "totp_unlink"), kind: .submit, value: "true", group: .totp),
+    ])
+    func submitSettingsChangedMethod(action: OryInputField) async throws {
+        // Given a settings flow where the user also typed a new password.
+        let storage = InMemorySessionStorage(initialToken: "tok")
+        let frontend = FakeFrontendRepository(submitSettings: .success(.completed(Sample.identity())))
+        let client = OryClient(storage: storage, frontend: frontend, deviceAuthn: frontend)
+        var values = OryFormValues()
+        values[.password] = "new-password"
+
+        // When one section is saved.
+        let result = try await client.submitSettingsFlow(Sample.flow(kind: .settings), values: values, pressing: action)
+
+        // Then the result names that section, not the one with the typed value.
+        guard case let .success(settings) = result else {
+            Issue.record("expected success, got \(result)")
+            return
+        }
+        #expect(settings.changedMethod == action.group)
+    }
+
     @Test("submitSettingsFlow hands off to verification even when the state reflects a previous save", arguments: ["show_form", "success"])
     func submitSettingsVerification(state: String) async throws {
         // Given the verify_new_address hook response, with an unknown continuation before verification
@@ -502,5 +571,28 @@ struct OryClientTests {
             return
         }
         #expect(flow.id == "set-2")
+    }
+}
+
+private actor UnreadableSessionStorage: OrySessionStorage {
+
+    private let clearError: OryKeychainError?
+    private(set) var clearCount = 0
+
+    init(clearError: OryKeychainError? = nil) {
+        self.clearError = clearError
+    }
+
+    func sessionToken() async throws -> String? {
+        throw OryKeychainError.unexpectedData
+    }
+
+    func store(sessionToken: String) async throws {}
+
+    func clear() async throws {
+        if let clearError {
+            throw clearError
+        }
+        clearCount += 1
     }
 }

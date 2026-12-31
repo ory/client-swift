@@ -1,5 +1,6 @@
 import Foundation
 import Ory
+import os
 
 public extension OryClientConfiguration {
 
@@ -21,10 +22,16 @@ public extension OryClientConfiguration {
     /// ```
     ///
     /// - Important: This removes the hardware protection of the PIN secret at rest. Never call
-    ///   it in an app target.
+    ///   it in an app target. A call outside a test logs a fault, also in a release build and in an
+    ///   app that a UI test launches.
     ///
     /// - Returns: A copy of this configuration that seals PIN material in memory.
     func usingInsecurePINSealingForTests() -> OryClientConfiguration {
+        if !TestProcess.isRunningTests {
+            Logger(subsystem: "sh.ory.oryclient", category: "OryTestDoubles").fault(
+                "usingInsecurePINSealingForTests() was called outside a test. PIN secrets have no hardware protection. Link OryTestDoubles to test targets only."
+            )
+        }
         var configuration = self
         configuration.pinSealingKeyProvider = InsecureEphemeralPINSealingKeyProvider.shared
         return configuration

@@ -35,8 +35,8 @@ struct AuthCoordinatorView: View {
                     registerView
                 case .recovery:
                     recoveryView
-                case let .verification(handle):
-                    verificationView(handle)
+                case let .verification(handle, signedIn):
+                    verificationView(handle, signedIn: signedIn)
                 case .accountCreated:
                     AccountCreatedView(onSignIn: { coordinator.continueToLogin() })
                 }
@@ -62,7 +62,7 @@ struct AuthCoordinatorView: View {
         RecoveryView(
             viewModel: RecoveryViewModel(
                 client: coordinator.client,
-                onFinished: { coordinator.didRecover() }
+                onFinished: { coordinator.didStoreSession() }
             )
         )
     }
@@ -94,26 +94,42 @@ struct AuthCoordinatorView: View {
             viewModel: RegistrationViewModel(
                 client: coordinator.client,
                 onSignedIn: { session in coordinator.didAuthenticate(session) },
-                onVerificationNeeded: { handle in coordinator.showVerification(handle) },
+                onVerificationNeeded: { handle, signedIn in coordinator.showVerification(handle, signedIn: signedIn) },
                 onAccountCreated: { coordinator.showAccountCreated() },
                 onDismiss: { coordinator.dismiss() }
             )
         )
     }
 
-    private func verificationView(_ handle: OryVerificationHandle) -> some View {
-        VerificationView(
-            viewModel: VerificationViewModel(
-                client: coordinator.client,
-                existingFlowID: handle.flowID,
-                onVerified: { coordinator.continueToLogin() }
+    /// A user who registered with a session enters the app after verification, or skips it;
+    /// everyone else signs in.
+    @ViewBuilder
+    private func verificationView(_ handle: OryVerificationHandle, signedIn: Bool) -> some View {
+        if signedIn {
+            VerificationView(
+                viewModel: VerificationViewModel(
+                    client: coordinator.client,
+                    existingFlowID: handle.flowID,
+                    onVerified: { coordinator.didStoreSession() }
+                ),
+                successMessage: "Your address has been verified.",
+                continueTitle: "Continue",
+                onSkip: { coordinator.didStoreSession() }
             )
-        )
+        } else {
+            VerificationView(
+                viewModel: VerificationViewModel(
+                    client: coordinator.client,
+                    existingFlowID: handle.flowID,
+                    onVerified: { coordinator.continueToLogin() }
+                )
+            )
+        }
     }
 }
 
 #if DEBUG
 #Preview {
-    AuthCoordinatorView(coordinator: AuthCoordinator(client: PreviewOryClient(), onAuthenticated: { _ in }, onRecovered: {}))
+    AuthCoordinatorView(coordinator: AuthCoordinator(client: PreviewOryClient(), onAuthenticated: { _ in }, onSessionStored: {}))
 }
 #endif

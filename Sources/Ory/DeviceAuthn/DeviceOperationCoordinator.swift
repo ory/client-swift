@@ -10,7 +10,7 @@ actor DeviceOperationCoordinator {
     ) async throws -> Result {
         try Task.checkCancellation()
         guard activeScopes.insert(scope).inserted else {
-            throw OryClientError.deviceAuthenticationOperationInProgress
+            throw OryClientError.deviceAuthentication(.operationInProgress)
         }
         defer { activeScopes.remove(scope) }
         return try await operation()

@@ -1,5 +1,6 @@
 import Ory
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Renders any server-driven Ory flow — inputs from `flow.nodes`, buttons from
 /// `flow.actions`, messages — so login and registration reuse one view. `OryClient`
@@ -14,6 +15,8 @@ struct FlowFormView: View {
     @Binding var values: OryFormValues
     let isSubmitting: Bool
     let submitError: String?
+    /// Shown first when the flow does not name a method, for example the password after recovery.
+    var preferredMethod: OryNodeGroup?
     let onSubmit: (OryInputField) -> Void
 
     @State private var selectedMethod: OryNodeGroup?
@@ -21,10 +24,10 @@ struct FlowFormView: View {
     /// Device authentication signs with this device's key, so the app offers it on its own
     /// screens (`loginWithDevice`, `authenticateWithDevice`) instead of in the generic form.
     /// Social sign-in and SSO continue in a browser (`browserLocationChangeRequired`), which this
-    /// app does not handle, and OryClient cannot complete passkeys, security keys, backup codes,
-    /// captchas, or magic links, so none of their fields are shown.
+    /// app does not handle, and OryClient cannot complete passkeys, security keys, captchas, or
+    /// magic links, so none of their fields are shown.
     private static let hiddenGroups: Set<OryNodeGroup> = [
-        .deviceAuthn, .oidc, .saml, .passkey, .webauthn, .lookupSecret, .captcha, .link,
+        .deviceAuthn, .oidc, .saml, .passkey, .webauthn, .captcha, .link,
     ]
 
     private var methods: [OryNodeGroup] {
@@ -32,7 +35,17 @@ struct FlowFormView: View {
     }
 
     private var activeMethod: OryNodeGroup? {
-        selectedMethod.flatMap { methods.contains($0) ? $0 : nil } ?? methods.first
+        Self.shownMethod(in: methods, selected: selectedMethod, active: flow.activeMethod, preferred: preferredMethod)
+    }
+
+    /// The user's choice, then the method the flow is in, then `preferred`, then the first method.
+    static func shownMethod(
+        in methods: [OryNodeGroup],
+        selected: OryNodeGroup?,
+        active: OryNodeGroup?,
+        preferred: OryNodeGroup?
+    ) -> OryNodeGroup? {
+        [selected, active, preferred].compactMap { $0 }.first { methods.contains($0) } ?? methods.first
     }
 
     /// A node or action is shown when it is shared, or belongs to the chosen method.
@@ -52,7 +65,7 @@ struct FlowFormView: View {
             if !flow.messages.isEmpty {
                 Section {
                     ForEach(flow.messages, id: \.id) { message in
-                        Text(message.text)
+                        Text(message.localizedText)
                             .foregroundStyle(message.kind == .error ? .red : .primary)
                     }
                 }
@@ -75,8 +88,22 @@ struct FlowFormView: View {
                 }
             }
 
+            // Recovery asks where to send the code when the account has several addresses. The
+            // labels are masked, for example al****@example.com.
+            if !flow.recoveryAddressActions.isEmpty {
+                Section {
+                    ForEach(flow.recoveryAddressActions, id: \.self) { address in
+                        let title = actionTitle(for: address)
+                        Button { onSubmit(address) } label: {
+                            Label(title, systemImage: title.contains("@") ? "envelope" : "message")
+                        }
+                        .disabled(address.isDisabled)
+                    }
+                }
+            }
+
             Section {
-                ForEach(flow.actions.filter { isShown($0.group) }, id: \.self) { action in
+                ForEach(flow.actions.filter { isShown($0.group) && $0.name != .recoverySelectAddress }, id: \.self) { action in
                     Button(actionTitle(for: action)) { onSubmit(action) }
                         .disabled(action.isDisabled)
                 }
@@ -94,7 +121,8 @@ struct FlowFormView: View {
         switch method {
         case .password: "Password"
         case .code: "Email code"
-        case .totp: "Authenticator app"
+        case .totp: "Authenticator"
+        case .lookupSecret: "Backup codes"
         case .profile: "Profile"
         default: method.rawValue
         }
@@ -108,7 +136,7 @@ struct FlowFormView: View {
             default: break
             }
         }
-        return action.label?.text ?? "Continue"
+        return action.label?.localizedText ?? "Continue"
     }
 
     @ViewBuilder
@@ -121,8 +149,13 @@ struct FlowFormView: View {
                 text: binding(for: field),
                 isOn: boolBinding(for: field)
             )
+        case .text where node.id == "lookup_secret_codes":
+            // The codes arrive as one text node; `lookupSecrets` reads them one by one.
+            LookupSecretsRow(secrets: flow.lookupSecrets)
+        case let .text(message) where node.id == "totp_secret_key":
+            TOTPSecretRow(secret: message.text)
         case let .text(message):
-            Text(message.text)
+            Text(message.localizedText)
         case .image where node.id == "totp_qr":
             // The authenticator app QR code arrives inline; `totpSetup` decodes it.
             if let png = flow.totpSetup?.qrCodePNG, let image = UIImage(data: png) {
@@ -131,7 +164,7 @@ struct FlowFormView: View {
         case let .image(url):
             AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
         case let .link(label, url):
-            Link(label.text, destination: url)
+            Link(label.localizedText, destination: url)
         @unknown default:
             EmptyView()
         }
@@ -144,6 +177,58 @@ struct FlowFormView: View {
     private func boolBinding(for field: OryInputField) -> Binding<Bool> {
         Binding(get: { values[field] == "true" }, set: { values[field] = $0 ? "true" : "false" })
     }
+}
+
+/// The authenticator key, for an authenticator app on this phone, which cannot scan its own
+/// screen. Copying it lets the user paste it into the app.
+private struct TOTPSecretRow: View {
+
+    let secret: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Or enter this key in your authenticator app:")
+            HStack {
+                Text(secret).font(.body.monospaced()).textSelection(.enabled)
+                Spacer()
+                Button("Copy") { copyCredential(secret) }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+}
+
+/// The backup codes, with used ones struck through, and a button that copies the unused ones so
+/// the user can store them in a password manager.
+private struct LookupSecretsRow: View {
+
+    let secrets: [OryLookupSecret]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Store these codes somewhere safe. Each one signs you in once.")
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading) {
+                ForEach(Array(secrets.enumerated()), id: \.offset) { _, secret in
+                    Text(secret.code ?? "used")
+                        .font(.body.monospaced())
+                        .strikethrough(secret.isUsed)
+                        .foregroundStyle(secret.isUsed ? .secondary : .primary)
+                }
+            }
+            Button("Copy unused codes") {
+                copyCredential(secrets.compactMap(\.code).joined(separator: "\n"))
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+}
+
+/// Copies a credential off Universal Clipboard, and clears it after two minutes.
+private func copyCredential(_ text: String) {
+    UIPasteboard.general.setItems(
+        [[UTType.plainText.identifier: text]],
+        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+    )
 }
 
 /// Maps one ``OryInputField`` to a native control by its `kind` and `autocomplete`, so
@@ -159,14 +244,14 @@ private struct FlowInputRow: View {
         VStack(alignment: .leading, spacing: 4) {
             switch field.kind {
             case .password:
-                SecureField(field.label?.text ?? field.name.rawValue, text: $text)
+                SecureField(field.label?.localizedText ?? field.name.rawValue, text: $text)
                     .textContentType(.password)
 
             case .checkbox:
-                Toggle(field.label?.text ?? field.name.rawValue, isOn: $isOn)
+                Toggle(field.label?.localizedText ?? field.name.rawValue, isOn: $isOn)
 
             default:
-                TextField(field.label?.text ?? field.name.rawValue, text: $text)
+                TextField(field.label?.localizedText ?? field.name.rawValue, text: $text)
                     .keyboardType(keyboardType)
                     .textContentType(textContentType)
                     .textInputAutocapitalization(.never)
@@ -174,7 +259,7 @@ private struct FlowInputRow: View {
             }
 
             ForEach(messages, id: \.id) { message in
-                Text(message.text)
+                Text(message.localizedText)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -188,11 +273,26 @@ private struct FlowInputRow: View {
         case .number: return .numberPad
         case .telephone: return .phonePad
         case .url: return .URL
-        default: return field.autocomplete == .oneTimeCode ? .numberPad : .default
+        default:
+            if isOneTimeCode { return (field.inputMode ?? .numeric) == .numeric ? .numberPad : .asciiCapable }
+            return isUnhintedIdentifier ? .emailAddress : .default
         }
     }
 
+    /// Ory sends the sign-in identifier and the recovery address, an email address or a phone
+    /// number, as plain text without an `autocomplete` attribute.
+    private var isUnhintedIdentifier: Bool {
+        (field.name == .identifier || field.name == .recoveryAddress) && field.autocomplete == nil
+    }
+
+    /// Kratos sends the TOTP code field without an `autocomplete` attribute.
+    private var isOneTimeCode: Bool {
+        field.autocomplete == .oneTimeCode || field.name == .totpCode
+    }
+
     private var textContentType: UITextContentType? {
+        if isOneTimeCode { return .oneTimeCode }
+        if isUnhintedIdentifier { return .username }
         guard let autocomplete = field.autocomplete else { return nil }
         switch autocomplete {
         case .email: return .emailAddress

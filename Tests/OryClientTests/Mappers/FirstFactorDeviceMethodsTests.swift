@@ -32,6 +32,32 @@ struct FirstFactorDeviceMethodsTests {
         #expect(flow.firstFactorDeviceMethods.isEmpty)
     }
 
+    @Test("Given an options node without a list, when it is read, then there is no list", arguments: [
+        nil,
+        "{}",
+        "{\"first_factor_user_verification\":null}",
+        "not json",
+    ] as [String?])
+    func noList(options: String?) {
+        #expect(DeviceAuthnOptionsMapper.firstFactorMethods(options: options) == nil)
+    }
+
+    @Test("Given a list that admits no iOS key, when it is read, then it is an empty list", arguments: [
+        "{\"first_factor_user_verification\":{\"iOS\":[],\"Android\":[]}}",
+        "{\"first_factor_user_verification\":{\"Android\":[\"pin\",\"platform\"]}}",
+        "{\"first_factor_user_verification\":{\"iOS\":[\"some_future_verification\"]}}",
+    ])
+    func emptyList(options: String) {
+        #expect(DeviceAuthnOptionsMapper.firstFactorMethods(options: options) == [])
+    }
+
+    @Test("Given a list with the iOS PIN only, when it is read, then only PIN keys are first factors")
+    func pinOnlyList() {
+        let options = "{\"first_factor_user_verification\":{\"iOS\":[\"pin\"],\"Android\":[\"pin\",\"platform\"]}}"
+
+        #expect(DeviceAuthnOptionsMapper.firstFactorMethods(options: options) == [.pin])
+    }
+
     @Test("Given a flow built for previews, when it lists methods, then it keeps them")
     func publicInitializer() {
         let flow = OryFlow(id: "preview", kind: .login, firstFactorDeviceMethods: [.pin])

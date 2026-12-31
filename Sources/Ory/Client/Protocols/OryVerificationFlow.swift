@@ -15,7 +15,9 @@ public protocol OryVerificationFlow: Sendable {
     ///
     /// - Parameter id: The ``OryVerificationHandle/flowID``.
     /// - Returns: The renderable verification ``OryFlow``.
-    /// - Throws: An ``OryClientError`` on network or server failure.
+    /// - Throws: ``OryClientError/flowExpired(replacementFlowID:)`` when the flow expired — continue
+    ///   with ``continueExpiredVerificationFlow(replacementFlowID:options:)`` — or another
+    ///   ``OryClientError`` on network or server failure.
     func getVerificationFlow(id: String) async throws -> OryFlow
 
     /// Submits the user's input to a verification flow.
@@ -47,5 +49,39 @@ extension OryVerificationFlow {
     /// See ``createVerificationFlow(options:)``.
     public func createVerificationFlow() async throws -> OryFlow {
         try await createVerificationFlow(options: OryVerificationFlowOptions())
+    }
+
+    /// Continues a verification flow that expired, with the flow to show next.
+    ///
+    /// Returns the replacement the server prepared. When it named none, or that replacement is gone
+    /// as well, it creates a new flow with `options`.
+    ///
+    /// ```swift
+    /// do {
+    ///     flow = try await client.getVerificationFlow(id: verification.flowID)
+    /// } catch OryClientError.flowExpired(let replacementFlowID) {
+    ///     // The user opened the verification too late.
+    ///     flow = try await client.continueExpiredVerificationFlow(replacementFlowID: replacementFlowID)
+    /// }
+    /// ```
+    ///
+    /// The replacement says in its ``OryFlow/messages`` that the previous attempt took too long. A
+    /// new flow does not: when the returned ``OryFlow/id`` is not `replacementFlowID`, show the
+    /// error's `localizedDescription` yourself.
+    ///
+    /// - Parameters:
+    ///   - replacementFlowID: The id from ``OryClientError/flowExpired(replacementFlowID:)``.
+    ///   - options: The options you created the expired flow with.
+    /// - Returns: The verification ``OryFlow`` to render next.
+    /// - Throws: An ``OryClientError`` on network or server failure.
+    public func continueExpiredVerificationFlow(
+        replacementFlowID: String?,
+        options: OryVerificationFlowOptions = OryVerificationFlowOptions()
+    ) async throws -> OryFlow {
+        try await successorOfExpiredFlow(
+            replacementFlowID: replacementFlowID,
+            get: getVerificationFlow(id:),
+            create: { try await createVerificationFlow(options: options) }
+        )
     }
 }

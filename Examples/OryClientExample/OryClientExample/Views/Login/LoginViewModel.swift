@@ -49,12 +49,15 @@ final class LoginViewModel {
     func start() async {
         state = .loading
         submitError = nil
+        values = OryFormValues()
         // The project's settings can change at any time, so they are loaded with every flow.
         // A self-hosted Kratos has no Ory Elements configuration, so the screen keeps its
         // defaults when the configuration cannot be loaded.
         async let configuration = try? client.elementsConfiguration()
         do {
             let flow = try await client.createLoginFlow(options: options)
+            // OryClient cannot show a captcha, so a captcha-protected flow can never be submitted here.
+            guard !flow.requiresCaptcha else { throw OryClientError.captchaRequired }
             offersPasswordRecovery = await configuration?.recoveryEnabled ?? true
             apply(flow)
         } catch {
@@ -68,9 +71,7 @@ final class LoginViewModel {
         submitError = nil
         defer { isSubmitting = false }
         do {
-            // "Resend code" asks for a new code, so it is sent without the code the user typed.
-            let submitted = action == flow.resendCodeAction ? flow.makeValues() : values
-            switch try await client.submitLoginFlow(flow, values: submitted, pressing: action) {
+            switch try await client.submitLoginFlow(flow, values: values, pressing: action) {
             case let .success(result):
                 // `result.verification` and `result.secondFactorEnrollment` name a next screen when
                 // the project's login hooks ask for one. This example goes straight to the app.
@@ -86,24 +87,28 @@ final class LoginViewModel {
             // server already sent a code; verify, then sign in again.
             onVerificationNeeded?(verification)
         } catch OryClientError.flowExpired(let replacementFlowID) {
-            // The user took too long. Continue with the flow the server prepared — it explains
-            // what happened — or start a new one when it named none.
-            await restart(replacementFlowID: replacementFlowID)
+            await continueExpiredFlow(replacementFlowID: replacementFlowID)
         } catch {
             submitError = error.localizedDescription
         }
     }
 
-    private func restart(replacementFlowID: String?) async {
+    /// The user took too long. The client returns the flow to continue with: the replacement the
+    /// server prepared, or a new one. The entries the user typed stay.
+    private func continueExpiredFlow(replacementFlowID: String?) async {
         do {
-            guard let replacementFlowID else { return await start() }
-            let replacement = try await client.getLoginFlow(id: replacementFlowID)
-            // The server does not carry `refresh` into a replacement, so a re-authentication
-            // would continue as a different operation. Start over with this screen's options.
-            guard replacement.isRefresh == options.refresh else { return await start() }
-            apply(replacement)
+            let flow = try await client.continueExpiredLoginFlow(replacementFlowID: replacementFlowID, options: options)
+            guard !flow.requiresCaptcha else {
+                state = .failed(OryClientError.captchaRequired.localizedDescription)
+                return
+            }
+            apply(flow)
+            // The server's replacement says what happened; a new flow does not.
+            if flow.id != replacementFlowID {
+                submitError = OryClientError.flowExpired(replacementFlowID: nil).localizedDescription
+            }
         } catch {
-            await start()
+            submitError = error.localizedDescription
         }
     }
 
@@ -118,6 +123,13 @@ final class LoginViewModel {
         !confirmsSignedInUser && offersPasswordRecovery
     }
 
+    /// After a wrong identifier or password the server re-renders the flow with message
+    /// `invalidCredentials`. The screen then points the user at password recovery.
+    var emphasizesForgotPassword: Bool {
+        guard showsForgotPassword, case let .form(flow) = state else { return false }
+        return flow.messages.contains { $0.id == .invalidCredentials }
+    }
+
     func forgotPassword() {
         onForgotPassword()
     }
@@ -127,7 +139,7 @@ final class LoginViewModel {
     }
 
     private func apply(_ flow: OryFlow) {
-        values = flow.makeValues()
+        values = flow.makeValues(keeping: values)
         submitError = nil
         state = .form(flow)
     }

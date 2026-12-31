@@ -49,14 +49,35 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         }
     }
 
-    public func enrollDevice(name: String, protection: OryDeviceProtection) async throws {
+    public func enrollDevice(name: String, protection: OryDeviceProtection) async throws -> OryAuthenticatedSession {
         switch protection {
         case .none:
-            try await enrollPossessionKey(name: name)
+            return try await enrollPossessionKey(name: name)
         case let .pin(pin):
-            try await enrollPINKey(name: name, pin: pin)
+            return try await enrollPINKey(name: name, pin: pin)
         case .biometrics:
-            try await enrollBiometricKey(name: name)
+            return try await enrollBiometricKey(name: name)
+        }
+    }
+
+    /// Steps the enrolling session up with the key that was just stored. The key stays enrolled
+    /// whatever happens here, so a failure is reported as such and the app retries only the step-up.
+    private func stepUpAfterEnrollment(
+        sessionToken: String,
+        key: OryStoredDeviceKey,
+        pin: String?,
+        biometricsVerified: Bool = false
+    ) async throws -> OryAuthenticatedSession {
+        do {
+            let (session, _) = try await ensureAAL2Session(
+                sessionToken: sessionToken,
+                key: key,
+                pin: pin,
+                biometricsVerified: biometricsVerified
+            )
+            return OryAuthenticatedSession(session: session)
+        } catch let error as OryClientError {
+            throw OryClientError.deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying: error))
         }
     }
 
@@ -66,10 +87,10 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         }
     }
 
-    private func enrollPossessionKey(name: String) async throws {
-        try await withDeviceOperation {
+    private func enrollPossessionKey(name: String) async throws -> OryAuthenticatedSession {
+        return try await withDeviceOperation {
             guard deviceAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationUnavailable
+                throw OryClientError.deviceAuthentication(.unavailable)
             }
 
             let token = try await requireSessionToken()
@@ -89,24 +110,24 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
                 throw OryClientError.unexpectedResponse(underlying: DeviceEnrollmentError.newKeyNotFound)
             }
 
-            try await storeDeviceKey(
-                OryStoredDeviceKey(
-                    clientKeyID: clientKeyID,
-                    localKeyID: attestation.keyID,
-                    userVerification: .none,
-                    identityID: challenge.identityID
-                )
+            let key = OryStoredDeviceKey(
+                clientKeyID: clientKeyID,
+                localKeyID: attestation.keyID,
+                userVerification: .none,
+                identityID: challenge.identityID
             )
+            try await storeDeviceKey(key)
+            return try await stepUpAfterEnrollment(sessionToken: token, key: key, pin: nil)
         }
     }
 
-    private func enrollBiometricKey(name: String) async throws {
-        try await withDeviceOperation {
+    private func enrollBiometricKey(name: String) async throws -> OryAuthenticatedSession {
+        return try await withDeviceOperation {
             guard deviceAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationUnavailable
+                throw OryClientError.deviceAuthentication(.unavailable)
             }
             guard biometricAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationBiometricsUnavailable
+                throw OryClientError.deviceAuthentication(.biometricsUnavailable)
             }
 
             let token = try await requireSessionToken()
@@ -121,6 +142,12 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
             // trusts because App Attest cannot prove the gating, so the enrolling user's
             // biometrics are confirmed and bound before the server learns about the key.
             try await biometricAuthenticator.enroll(keyID: attestation.keyID, reason: biometricEnrollReason)
+            let key = OryStoredDeviceKey(
+                clientKeyID: clientKeyID,
+                localKeyID: attestation.keyID,
+                userVerification: .platform,
+                identityID: challenge.identityID
+            )
             do {
                 let keyIDsAfterEnrollment = try await deviceAuthn.submitDeviceEnrollment(
                     url: challenge.submitURL,
@@ -134,26 +161,21 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
                     throw OryClientError.unexpectedResponse(underlying: DeviceEnrollmentError.newKeyNotFound)
                 }
 
-                try await storeDeviceKey(
-                    OryStoredDeviceKey(
-                        clientKeyID: clientKeyID,
-                        localKeyID: attestation.keyID,
-                        userVerification: .platform,
-                        identityID: challenge.identityID
-                    )
-                )
+                try await storeDeviceKey(key)
             } catch {
                 await biometricAuthenticator.removeEnrollment(keyID: attestation.keyID)
                 throw error
             }
+            // The user confirmed biometrics for this key a moment ago, within this operation.
+            return try await stepUpAfterEnrollment(sessionToken: token, key: key, pin: nil, biometricsVerified: true)
         }
     }
 
-    private func enrollPINKey(name: String, pin: String) async throws {
+    private func enrollPINKey(name: String, pin: String) async throws -> OryAuthenticatedSession {
         try requirePINFollowsPolicy(pin)
-        try await withDeviceOperation {
+        return try await withDeviceOperation {
             guard deviceAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationUnavailable
+                throw OryClientError.deviceAuthentication(.unavailable)
             }
 
             let token = try await requireSessionToken()
@@ -177,7 +199,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
                 throw OryClientError.unexpectedResponse(underlying: DeviceEnrollmentError.newKeyNotFound)
             }
 
-            try await storeSealedPIN(
+            let key = try await storeSealedPIN(
                 result.sealed,
                 transportKey: transportKey,
                 clientKeyID: clientKeyID,
@@ -185,25 +207,26 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
                 identityID: challenge.identityID,
                 pin: pin
             )
+            return try await stepUpAfterEnrollment(sessionToken: token, key: key, pin: pin)
         }
     }
 
     public func loginWithDevice(pin: String?) async throws -> OryAuthenticatedSession {
         try await withDeviceOperation {
             guard deviceAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationUnavailable
+                throw OryClientError.deviceAuthentication(.unavailable)
             }
 
             let key = try await requireEnrolledKey()
             if let protected = key.pinSecret {
-                guard let pin else {
-                    throw OryClientError.deviceAuthenticationPINRequired
+                guard let pin, !pin.isEmpty else {
+                    throw OryClientError.deviceAuthentication(.pinRequired)
                 }
                 return try await loginWithPINKey(key, protected: protected, pin: pin)
             }
             guard key.userVerification == .platform else {
                 // A possession-only key is a second factor and cannot sign in on its own.
-                throw OryClientError.deviceAuthenticationNotEnrolled
+                throw OryClientError.deviceAuthentication(.notEnrolled)
             }
             return try await loginWithBiometricKey(key)
         }
@@ -214,15 +237,17 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         protected: OryProtectedPINSecret,
         pin: String
     ) async throws -> OryAuthenticatedSession {
+        let challenge = try await deviceAuthn.createDeviceFirstFactorLoginChallenge()
+        try Self.requireFirstFactor(.pin, allowedBy: challenge)
         // A wrong PIN is not detectable here: unlocking yields a well-formed but wrong
         // secret, and the resulting pin_proof is submitted so the server — the only PIN
         // oracle — rejects it and counts the attempt toward pin_max_attempts.
-        var pinBytes = Array(pin.utf8)
-        var pinSecret = try pinVault.unlock(protected, pin: &pinBytes)
+        var pinSecret = try await unlockPINSecret(protected, of: key, pin: pin)
         defer { DevicePINVault.zeroize(&pinSecret) }
-        let challenge = try await deviceAuthn.createDeviceFirstFactorLoginChallenge()
         let signature = try await signChallenge(key: key, challenge: challenge.nonce, reason: biometricSignInReason)
         let proof = pinVault.proof(pinSecret: pinSecret, clientKeyID: key.clientKeyID, nonce: challenge.nonce)
+        // The proof is all the server needs; the secret must not outlive it across the network calls below.
+        DevicePINVault.zeroize(&pinSecret)
         let outcome: DeviceLoginOutcome
         do {
             outcome = try await deviceAuthn.submitDeviceFirstFactorLogin(
@@ -235,18 +260,20 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
             throw Self.mapPINRejection(error)
         }
 
+        await tokens.setDevicePINLocked(false)
         if let token = outcome.token {
-            try await storeToken(token)
+            try await storeSignedIn(outcome.session, token: token, enrollment: nil)
         }
         return OryAuthenticatedSession(session: outcome.session)
     }
 
     private func loginWithBiometricKey(_ key: OryStoredDeviceKey) async throws -> OryAuthenticatedSession {
         guard biometricAuthenticator.isAvailable else {
-            throw OryClientError.deviceAuthenticationBiometricsUnavailable
+            throw OryClientError.deviceAuthentication(.biometricsUnavailable)
         }
 
         let challenge = try await deviceAuthn.createDeviceFirstFactorLoginChallenge()
+        try Self.requireFirstFactor(.biometric, allowedBy: challenge)
         // Biometric gate fires inside `signChallenge` for a `.platform` key. No `pin_proof`:
         // the server forbids one on a signature-only key.
         let signature = try await signChallenge(key: key, challenge: challenge.nonce, reason: biometricSignInReason)
@@ -258,23 +285,35 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         )
 
         if let token = outcome.token {
-            try await storeToken(token)
+            try await storeSignedIn(outcome.session, token: token, enrollment: nil)
         }
         return OryAuthenticatedSession(session: outcome.session)
+    }
+
+    /// The server rejects a key the project does not accept as a first factor with the same error
+    /// as a bad signature, so the flow's list is checked before the user is asked for anything.
+    /// Without a list the server decides on submit.
+    private static func requireFirstFactor(
+        _ method: OryDeviceAuthenticationMethod,
+        allowedBy challenge: DeviceLoginChallenge
+    ) throws {
+        if let allowed = challenge.firstFactorMethods, !allowed.contains(method) {
+            throw OryClientError.deviceAuthentication(.firstFactorNotAllowed)
+        }
     }
 
     public func resetDevicePIN(newPin: String) async throws {
         try requirePINFollowsPolicy(newPin)
         try await withDeviceOperation {
             guard deviceAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationUnavailable
+                throw OryClientError.deviceAuthentication(.unavailable)
             }
 
             let token = try await requireSessionToken()
             let key = try await requireEnrolledKey()
             guard key.pinSecret != nil else {
                 // Only a PIN-protected key has a secret to re-issue; a plain 2FA key does not.
-                throw OryClientError.deviceAuthenticationNotEnrolled
+                throw OryClientError.deviceAuthentication(.notEnrolled)
             }
 
             // Rotation proves the device by signature alone — the old PIN is never involved — and
@@ -286,7 +325,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
             let transportKey = pinVault.makeTransportKey()
             let challenge = try await deviceAuthn.createDeviceEnrollmentChallenge(sessionToken: token)
             if key.identityID != challenge.identityID {
-                throw OryClientError.deviceAuthenticationEnrolledForAnotherAccount
+                throw OryClientError.deviceAuthentication(.enrolledForAnotherAccount)
             }
             // The possession signature covers nonce ‖ transport_public_key (raw concatenation, not
             // hashed — unlike enrollment), binding the fresh secret to this transport key.
@@ -316,7 +355,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
     public func authenticateWithDevice(pin: String?) async throws -> OryAuthenticatedSession {
         try await withDeviceOperation {
             guard deviceAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationUnavailable
+                throw OryClientError.deviceAuthentication(.unavailable)
             }
 
             let token = try await requireSessionToken()
@@ -328,11 +367,43 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
 
     public func enrolledDevices() async throws -> [OryEnrolledDevice] {
         let token = try await requireSessionToken()
-        let listing = try await deviceAuthn.listDeviceKeys(sessionToken: token)
-        // Reading the store is best-effort: a device with no local key still lists the
-        // identity's other devices, it just cannot mark one as "this device".
-        let localKeyID = try? await deviceKeyStore.enrolledKey()?.clientKeyID
-        return listing.keys.map { OryEnrolledDevice($0, currentKeyID: localKeyID ?? nil) }
+        // Read before the listing, so a key enrolled while the list loads is never taken for a
+        // removed one.
+        let keyBeforeListing = try? await deviceKeyStore.enrolledKey()
+        let listing = try await observingPendingStep(of: token) {
+            try await deviceAuthn.listDeviceKeys(sessionToken: token)
+        }
+        if let keyBeforeListing {
+            await forgetKey(keyBeforeListing, ifMissingFrom: listing)
+        }
+        // Read again, so a key enrolled while the list loads is marked as this device. Reading is
+        // best-effort: a device with no local key still lists the identity's other devices, it just
+        // cannot mark one as "this device". An unreadable store says nothing about this device, so
+        // the known PIN lock stays as it is.
+        let localKey: OryStoredDeviceKey?
+        let isLocalKeyReadable: Bool
+        do {
+            localKey = try await deviceKeyStore.enrolledKey()
+            isLocalKeyReadable = true
+        } catch {
+            localKey = nil
+            isLocalKeyReadable = false
+        }
+        let devices = listing.keys.map { OryEnrolledDevice($0, currentKeyID: localKey?.clientKeyID) }
+        if isLocalKeyReadable {
+            await tokens.setDevicePINLocked(devices.contains { $0.isCurrentDevice && $0.isLocked })
+        }
+        return devices
+    }
+
+    /// Forgets `localKey` when the account it belongs to no longer has it, for example because it
+    /// was removed on another device, so it can never sign again. Best-effort: when another
+    /// device operation runs or the store fails, the key stays until the next listing.
+    private func forgetKey(_ localKey: OryStoredDeviceKey, ifMissingFrom listing: DeviceKeyListing) async {
+        guard listing.provesRemoval(of: localKey) else { return }
+        try? await withDeviceOperation {
+            try await clearDeviceKey(matching: localKey)
+        }
     }
 
     public func removeDevice() async throws {
@@ -394,13 +465,19 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
     /// already lands at AAL2, and requesting an `aal=aal2` login flow with `refresh=false`
     /// while already AAL2 is rejected by the server (`session_already_available`). Shared by
     /// step-up, removal, and PIN reset.
-    private func ensureAAL2Session(sessionToken: String, key: OryStoredDeviceKey, pin: String?) async throws -> (session: OrySession, token: String) {
+    private func ensureAAL2Session(
+        sessionToken: String,
+        key: OryStoredDeviceKey,
+        pin: String?,
+        biometricsVerified: Bool = false
+    ) async throws -> (session: OrySession, token: String) {
         do {
             let current = try await session.currentSession(sessionToken: sessionToken)
             if let identityID = current.identity?.id, key.identityID != identityID {
-                throw OryClientError.deviceAuthenticationEnrolledForAnotherAccount
+                throw OryClientError.deviceAuthentication(.enrolledForAnotherAccount)
             }
             if current.authenticatorAssuranceLevel >= .aal2 {
+                await tokens.setPendingStep(nil, ifStillStoring: sessionToken)
                 return (current, sessionToken)
             }
         } catch OryClientError.secondFactorRequired {
@@ -409,12 +486,12 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
             // a fatal error, so fall through and step up.
         }
 
-        let stepUp = try await stepUpToAAL2(sessionToken: sessionToken, key: key, pin: pin)
+        let stepUp = try await stepUpToAAL2(sessionToken: sessionToken, key: key, pin: pin, biometricsVerified: biometricsVerified)
         // A logout or another sign-in during the step-up replaced the stepped-up session, so
         // neither its token nor the privileged call that follows may outlive that change.
         let stillSignedIn: Bool
         do {
-            stillSignedIn = try await tokens.replace(sessionToken, with: stepUp.token)
+            stillSignedIn = try await tokens.replaceWithCompleteSession(sessionToken, with: stepUp.token)
         } catch {
             throw Self.storageError(error)
         }
@@ -426,6 +503,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
 
     /// Opens the server-sealed one-time `pin_secret`, re-protects it under `pin`, and stores the
     /// key. Shared by PIN enrollment and PIN reset, which deliver the sealed secret identically.
+    @discardableResult
     private func storeSealedPIN(
         _ sealed: SealedPINSecret,
         transportKey: TransportKey,
@@ -433,46 +511,69 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         localKeyID: String,
         identityID: String,
         pin: String
-    ) async throws {
+    ) async throws -> OryStoredDeviceKey {
         var pinSecret = try Array(pinVault.openSealedPINSecret(
             enc: sealed.enc,
             ciphertext: sealed.ciphertext,
             transportKey: transportKey,
             clientKeyID: clientKeyID
         ))
-        var pinBytes = Array(pin.utf8)
+        var pinBytes = Array(pin.withASCIIDigits.utf8)
         // The vault zeroizes both the secret and the PIN as part of the seal ceremony.
         let protected = try pinVault.protect(pinSecret: &pinSecret, pin: &pinBytes)
 
-        try await storeDeviceKey(
-            OryStoredDeviceKey(
-                clientKeyID: clientKeyID,
-                localKeyID: localKeyID,
-                pinSecret: protected,
-                userVerification: .pin,
-                identityID: identityID
-            )
+        let key = OryStoredDeviceKey(
+            clientKeyID: clientKeyID,
+            localKeyID: localKeyID,
+            pinSecret: protected,
+            userVerification: .pin,
+            identityID: identityID
         )
+        try await storeDeviceKey(key)
+        return key
     }
 
     /// Produces a device signature for `challenge`, gating a biometric (`.platform`) key behind
     /// the biometric prompt first. Every device signature — 1FA login, step-up, PIN rotation —
     /// flows through here, so a `.platform` key can never be signed without the gate the iOS
-    /// backend trusts. A `.pin`/`.none` key signs silently.
-    private func signChallenge(key: OryStoredDeviceKey, challenge: Data, reason: String) async throws -> Data {
-        if key.userVerification == .platform {
+    /// backend trusts. The one exception is the step-up inside biometric enrollment, where the
+    /// user confirmed biometrics for this key in the same operation (`biometricsVerified`).
+    /// A `.pin`/`.none` key signs silently. A key whose biometrics changed, or whose App Attest
+    /// key is gone, never recovers, so it is forgotten before the error reaches the app.
+    private func signChallenge(
+        key: OryStoredDeviceKey,
+        challenge: Data,
+        reason: String,
+        biometricsVerified: Bool = false
+    ) async throws -> Data {
+        if key.userVerification == .platform, !biometricsVerified {
             guard biometricAuthenticator.isAvailable else {
-                throw OryClientError.deviceAuthenticationBiometricsUnavailable
+                throw OryClientError.deviceAuthentication(.biometricsUnavailable)
             }
-            try await biometricAuthenticator.evaluate(keyID: key.localKeyID, reason: reason)
+            do {
+                try await biometricAuthenticator.evaluate(keyID: key.localKeyID, reason: reason)
+            } catch OryClientError.deviceAuthentication(.biometricsChanged) {
+                try await clearDeviceKey(matching: key)
+                throw OryClientError.deviceAuthentication(.biometricsChanged)
+            }
         }
-        return try await deviceAuthenticator.generateAssertion(keyID: key.localKeyID, challenge: challenge)
+        do {
+            return try await deviceAuthenticator.generateAssertion(keyID: key.localKeyID, challenge: challenge)
+        } catch OryClientError.deviceAuthentication(.notEnrolled) {
+            try await clearDeviceKey(matching: key)
+            throw OryClientError.deviceAuthentication(.notEnrolled)
+        }
     }
 
     /// Signs an AAL2 login challenge with the enrolled key to step the session up. A PIN key
     /// must additionally prove its PIN (`pin_proof`) — the device signature alone cannot step it
     /// up — so `pin` is required for a PIN key and rejected on the server if omitted.
-    private func stepUpToAAL2(sessionToken: String, key: OryStoredDeviceKey, pin: String?) async throws -> DeviceLoginOutcome {
+    private func stepUpToAAL2(
+        sessionToken: String,
+        key: OryStoredDeviceKey,
+        pin: String?,
+        biometricsVerified: Bool = false
+    ) async throws -> DeviceLoginOutcome {
         // Recover the pin_secret up front — a signature-only key skips this entirely
         // (empty stands for "no PIN material"; a real secret is never empty). A wrong PIN
         // is not detectable locally; it yields a wrong secret whose proof the server
@@ -480,18 +581,23 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         var pinSecret: [UInt8] = []
         defer { DevicePINVault.zeroize(&pinSecret) }
         if let protected = key.pinSecret {
-            guard let pin else {
-                throw OryClientError.deviceAuthenticationPINRequired
+            guard let pin, !pin.isEmpty else {
+                throw OryClientError.deviceAuthentication(.pinRequired)
             }
-            var pinBytes = Array(pin.utf8)
-            pinSecret = try pinVault.unlock(protected, pin: &pinBytes)
+            pinSecret = try await unlockPINSecret(protected, of: key, pin: pin)
         }
 
         let challenge = try await deviceAuthn.createDeviceLoginChallenge(sessionToken: sessionToken)
-        let signature = try await signChallenge(key: key, challenge: challenge.nonce, reason: biometricSignInReason)
+        let signature = try await signChallenge(
+            key: key,
+            challenge: challenge.nonce,
+            reason: biometricSignInReason,
+            biometricsVerified: biometricsVerified
+        )
         let pinProof = pinSecret.isEmpty
             ? nil
             : pinVault.proof(pinSecret: pinSecret, clientKeyID: key.clientKeyID, nonce: challenge.nonce)
+        DevicePINVault.zeroize(&pinSecret)
 
         do {
             return try await deviceAuthn.submitDeviceLogin(
@@ -501,17 +607,79 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
                 signature: signature,
                 pinProof: pinProof
             )
-        } catch let error as OryClientError where pinProof != nil {
-            throw Self.mapPINRejection(error)
+        } catch let error as OryClientError {
+            let rejection = try await stepUpRejection(error, of: key, sessionToken: sessionToken)
+            throw pinProof == nil ? rejection : Self.mapPINRejection(rejection)
+        }
+    }
+
+    /// What the server's rejection of a step-up with `key` means; a key that can never sign again
+    /// is forgotten. Relaxed attestation that expired or was turned off (4000045) and a key from
+    /// before user verification (4000046) name a key the server found in the signed-in account.
+    /// First-factor sign-in hides these reasons; step-up names them.
+    private func stepUpRejection(
+        _ error: OryClientError,
+        of key: OryStoredDeviceKey,
+        sessionToken: String
+    ) async throws -> OryClientError {
+        guard case let .server(status, _, messages) = error, status == 400 else { return error }
+        let ids = Set(messages.map(\.id))
+        if ids.contains(4_000_042) {
+            return try await missingKeyRejection(error, of: key, sessionToken: sessionToken)
+        }
+        if ids.contains(4_000_045) || ids.contains(4_000_046) {
+            try await clearDeviceKey(matching: key)
+            return .deviceAuthentication(.reenrollmentRequired)
+        }
+        return error
+    }
+
+    /// The server says the signed-in account has no such key (4000042). That account can be another
+    /// one than the key's, because the server does not name the account of a session that still
+    /// needs its second factor. So only the device list of the key's own account forgets the key;
+    /// without a complete list it stays.
+    private func missingKeyRejection(
+        _ error: OryClientError,
+        of key: OryStoredDeviceKey,
+        sessionToken: String
+    ) async throws -> OryClientError {
+        let listing: DeviceKeyListing
+        do {
+            listing = try await deviceAuthn.listDeviceKeys(sessionToken: sessionToken)
+        } catch is OryClientError {
+            return .deviceAuthentication(.keyNotRegistered)
+        }
+        guard listing.identityID == key.identityID else {
+            return .deviceAuthentication(.enrolledForAnotherAccount)
+        }
+        if listing.keyIDs?.contains(key.clientKeyID) == true {
+            return error
+        }
+        if listing.provesRemoval(of: key) {
+            try await clearDeviceKey(matching: key)
+        }
+        return .deviceAuthentication(.keyNotRegistered)
+    }
+
+    /// Recovers the `pin_secret` of `key` with `pin`; the caller zeroizes it. PIN material that
+    /// can no longer be opened never recovers, so the key is forgotten before the error reaches
+    /// the app, which then reads ``OryDeviceEnrollmentState/notEnrolled`` and can enroll again.
+    private func unlockPINSecret(_ protected: OryProtectedPINSecret, of key: OryStoredDeviceKey, pin: String) async throws -> [UInt8] {
+        var pinBytes = Array(pin.withASCIIDigits.utf8)
+        do {
+            return try pinVault.unlock(protected, pin: &pinBytes)
+        } catch OryClientError.deviceAuthentication(.notEnrolled) {
+            try await clearDeviceKey(matching: key)
+            throw OryClientError.deviceAuthentication(.notEnrolled)
         }
     }
 
     /// The Ory message id the server attaches when it rejects a device-authn verifier
     /// (`ErrorValidationDeviceAuthnVerifierWrong` in `kratos/text`).
-    private static let deviceAuthnVerifierWrongMessageID = 4_000_044
+    private static let deviceAuthnVerifierWrongMessageID: OryUIMessage.ID = 4_000_044
 
     /// Maps the server's rejection of a login that carried a `pin_proof` to
-    /// ``OryClientError/deviceAuthenticationInvalidPIN``.
+    /// ``OryDeviceAuthenticationError/invalidPIN``.
     ///
     /// The PIN is validated only by the server: a wrong PIN produces a well-formed but
     /// wrong proof, which the server rejects as a 400 validation error with message
@@ -525,11 +693,11 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         else {
             return error
         }
-        return .deviceAuthenticationInvalidPIN
+        return .deviceAuthentication(.invalidPIN)
     }
 
     /// Returns the device key enrolled on this device, or throws
-    /// ``OryClientError/deviceAuthenticationNotEnrolled`` when none is stored, mapping
+    /// ``OryDeviceAuthenticationError/notEnrolled`` when none is stored, mapping
     /// storage failures into ``OryClientError``.
     private func requireEnrolledKey() async throws -> OryStoredDeviceKey {
         let key: OryStoredDeviceKey?
@@ -539,12 +707,12 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
             throw Self.storageError(error)
         }
         guard let key else {
-            throw OryClientError.deviceAuthenticationNotEnrolled
+            throw OryClientError.deviceAuthentication(.notEnrolled)
         }
         return key
     }
 
-    /// Throws ``OryClientError/deviceAuthenticationEnrolledForAnotherAccount`` when the stored key
+    /// Throws ``OryDeviceAuthenticationError/enrolledForAnotherAccount`` when the stored key
     /// belongs to an identity other than `identityID`.
     private func requireNoKeyForAnotherAccount(_ identityID: String) async throws {
         let existing: OryStoredDeviceKey?
@@ -554,7 +722,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
             throw Self.storageError(error)
         }
         if let existing, existing.identityID != identityID {
-            throw OryClientError.deviceAuthenticationEnrolledForAnotherAccount
+            throw OryClientError.deviceAuthentication(.enrolledForAnotherAccount)
         }
     }
 
@@ -571,7 +739,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         do {
             return try AttestedDeviceKeyID.derive(from: attestation.attestation)
         } catch {
-            throw OryClientError.deviceAuthenticationFailed(underlying: UnderlyingError(error))
+            throw OryClientError.deviceAuthentication(.failed(underlying: UnderlyingError(error)))
         }
     }
 
@@ -585,6 +753,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         } catch {
             throw Self.storageError(error)
         }
+        await tokens.setDevicePINLocked(false)
         if let replaced = previous?.pinSecret, replaced.sealingKeyTag != key.pinSecret?.sealingKeyTag {
             pinVault.deleteSealingKey(replaced)
         }
@@ -612,6 +781,7 @@ extension OryClient: OryDeviceCapabilities, OryDeviceEnrollment, OryDeviceStepUp
         } catch {
             throw Self.storageError(error)
         }
+        await tokens.setDevicePINLocked(false)
         if let protected = previous?.pinSecret {
             pinVault.deleteSealingKey(protected)
         }

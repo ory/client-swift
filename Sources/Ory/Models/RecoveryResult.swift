@@ -7,6 +7,12 @@ import Foundation
 /// follow-up settings step are authenticated. Unless the project skips it, ``settings``
 /// points to the settings flow where the user must set a new password.
 ///
+/// The recovery session has the first factor only (``OryAuthenticatorAssuranceLevel/aal1``).
+/// When the account has a second factor and the project requires the highest level available
+/// for settings, which is the Ory Network default, fetching ``settings`` throws
+/// ``OryClientError/secondFactorRequired``. Complete a login flow created with
+/// `OryLoginFlowOptions(aal: .aal2)`, then fetch the settings flow again.
+///
 /// ```swift
 /// switch try await client.submitRecoveryFlow(flow, values: values, pressing: action) {
 /// case let .success(result):

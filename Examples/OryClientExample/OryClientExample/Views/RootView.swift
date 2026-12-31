@@ -52,7 +52,7 @@ struct RootView: View {
                 coordinator: AuthCoordinator(
                     client: viewModel.client,
                     onAuthenticated: { session in Task { await viewModel.didAuthenticate(session) } },
-                    onRecovered: { Task { await viewModel.onTask() } }
+                    onSessionStored: { Task { await viewModel.didStoreSession() } }
                 )
             )
         }

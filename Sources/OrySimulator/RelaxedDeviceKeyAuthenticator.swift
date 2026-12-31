@@ -51,20 +51,20 @@ public struct RelaxedDeviceKeyAuthenticator: OryDeviceKeyAuthenticator {
             try await keyStore.store(privateKey: attestation.privateKey, keyID: attestation.keyID)
             return OryDeviceKeyAttestation(keyID: attestation.keyID, attestation: attestation.cbor)
         } catch {
-            throw OryClientError.deviceAuthenticationFailed(underlying: RelaxedAuthenticatorError(error))
+            throw OryClientError.deviceAuthentication(.failed(underlying: RelaxedAuthenticatorError(error)))
         }
     }
 
     public func generateAssertion(keyID: String, challenge: Data) async throws -> Data {
         do {
             guard let privateKey = try await keyStore.privateKey(keyID: keyID) else {
-                throw OryClientError.deviceAuthenticationFailed(underlying: RelaxedAuthenticatorError.keyNotFound)
+                throw OryClientError.deviceAuthentication(.notEnrolled)
             }
             return try RelaxedAttestation.loginSignature(privateKey: privateKey, clientData: challenge, appID: appID)
         } catch let error as OryClientError {
             throw error
         } catch {
-            throw OryClientError.deviceAuthenticationFailed(underlying: RelaxedAuthenticatorError(error))
+            throw OryClientError.deviceAuthentication(.failed(underlying: RelaxedAuthenticatorError(error)))
         }
     }
 }
@@ -72,12 +72,6 @@ public struct RelaxedDeviceKeyAuthenticator: OryDeviceKeyAuthenticator {
 /// A `Sendable` error carrying a relaxed-attestation failure into ``OryClientError``.
 struct RelaxedAuthenticatorError: Error, Sendable, LocalizedError {
     let message: String
-
-    static let keyNotFound = RelaxedAuthenticatorError(message: "No mock key is stored for this key id.")
-
-    init(message: String) {
-        self.message = message
-    }
 
     init(_ error: any Error) {
         self.message = String(describing: error)

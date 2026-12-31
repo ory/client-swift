@@ -19,14 +19,14 @@ final class RegistrationViewModel {
 
     private let client: OryClientProtocol
     private let onSignedIn: (OrySession) -> Void
-    private let onVerificationNeeded: (OryVerificationHandle) -> Void
+    private let onVerificationNeeded: (_ handle: OryVerificationHandle, _ signedIn: Bool) -> Void
     private let onAccountCreated: () -> Void
     private let onDismiss: () -> Void
 
     init(
         client: OryClientProtocol,
         onSignedIn: @escaping (OrySession) -> Void,
-        onVerificationNeeded: @escaping (OryVerificationHandle) -> Void,
+        onVerificationNeeded: @escaping (_ handle: OryVerificationHandle, _ signedIn: Bool) -> Void,
         onAccountCreated: @escaping () -> Void,
         onDismiss: @escaping () -> Void
     ) {
@@ -40,8 +40,12 @@ final class RegistrationViewModel {
     func start() async {
         state = .loading
         submitError = nil
+        values = OryFormValues()
         do {
-            apply(try await client.createRegistrationFlow())
+            let flow = try await client.createRegistrationFlow()
+            // OryClient cannot show a captcha, so a captcha-protected flow can never be submitted here.
+            guard !flow.requiresCaptcha else { throw OryClientError.captchaRequired }
+            apply(flow)
         } catch {
             state = .failed(error.localizedDescription)
         }
@@ -53,9 +57,7 @@ final class RegistrationViewModel {
         submitError = nil
         defer { isSubmitting = false }
         do {
-            // "Resend code" asks for a new code, so it is sent without the code the user typed.
-            let submitted = action == flow.resendCodeAction ? flow.makeValues() : values
-            switch try await client.submitRegistrationFlow(flow, values: submitted, pressing: action) {
+            switch try await client.submitRegistrationFlow(flow, values: values, pressing: action) {
             case let .success(result):
                 route(result)
             case let .pending(nextFlow):
@@ -65,23 +67,28 @@ final class RegistrationViewModel {
                 submitError = "This step isn't supported in this version of the app."
             }
         } catch OryClientError.flowExpired(let replacementFlowID) {
-            // The user took too long. Continue with the flow the server prepared — it explains
-            // what happened — or start a new one when it named none.
-            await restart(replacementFlowID: replacementFlowID)
+            await continueExpiredFlow(replacementFlowID: replacementFlowID)
         } catch {
             submitError = error.localizedDescription
         }
     }
 
-    private func restart(replacementFlowID: String?) async {
+    /// The user took too long. The client returns the flow to continue with: the replacement the
+    /// server prepared, or a new one. The entries the user typed stay.
+    private func continueExpiredFlow(replacementFlowID: String?) async {
         do {
-            if let replacementFlowID {
-                apply(try await client.getRegistrationFlow(id: replacementFlowID))
-            } else {
-                await start()
+            let flow = try await client.continueExpiredRegistrationFlow(replacementFlowID: replacementFlowID)
+            guard !flow.requiresCaptcha else {
+                state = .failed(OryClientError.captchaRequired.localizedDescription)
+                return
+            }
+            apply(flow)
+            // The server's replacement says what happened; a new flow does not.
+            if flow.id != replacementFlowID {
+                submitError = OryClientError.flowExpired(replacementFlowID: nil).localizedDescription
             }
         } catch {
-            await start()
+            submitError = error.localizedDescription
         }
     }
 
@@ -91,22 +98,24 @@ final class RegistrationViewModel {
 
     /// Routes a successful registration. The branch depends on your project's settings:
     ///
+    /// - **Verification on:** verify the address first, also when the user is already signed
+    ///   in. A project that signs in verified addresses only would reject the next sign-in
+    ///   otherwise.
     /// - **Sign in after registration on:** a session is issued (its token is already
-    ///   stored) — go straight to the app.
-    /// - **Verification required:** no session yet — verify the address first.
+    ///   stored) — go to the app, after the verification when there is one.
     /// - **Neither:** the account exists but the user still has to sign in.
     private func route(_ result: OryRegistrationResult) {
-        if let session = result.session {
+        if let verification = result.verification {
+            onVerificationNeeded(verification, result.session != nil)
+        } else if let session = result.session {
             onSignedIn(session.session)
-        } else if let verification = result.verification {
-            onVerificationNeeded(verification)
         } else {
             onAccountCreated()
         }
     }
 
     private func apply(_ flow: OryFlow) {
-        values = flow.makeValues()
+        values = flow.makeValues(keeping: values)
         submitError = nil
         state = .form(flow)
     }
@@ -118,7 +127,7 @@ extension RegistrationViewModel {
     static func preview(failing: Bool = false) -> RegistrationViewModel {
         var client = PreviewOryClient()
         if failing { client.createFlowError = .server(status: 500, id: nil, messages: []) }
-        return RegistrationViewModel(client: client, onSignedIn: { _ in }, onVerificationNeeded: { _ in }, onAccountCreated: {}, onDismiss: {})
+        return RegistrationViewModel(client: client, onSignedIn: { _ in }, onVerificationNeeded: { _, _ in }, onAccountCreated: {}, onDismiss: {})
     }
 }
 #endif

@@ -9,7 +9,7 @@ enum MessageMapper: Mapper {
     static func map(_ input: OrySDKAPI.UiText) -> Result<OryUIMessage, Never> {
         .success(
             OryUIMessage(
-                id: Int(input.id),
+                id: OryUIMessage.ID(rawValue: Int(input.id)),
                 text: input.text,
                 kind: OryUIMessage.Kind(rawValue: input.type),
                 context: context(input.context)

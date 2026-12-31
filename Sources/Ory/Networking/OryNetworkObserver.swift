@@ -3,7 +3,9 @@ import Foundation
 /// A network request the client is about to send.
 ///
 /// Sensitive header values (such as the session token) are redacted, and request
-/// bodies are never included, so events are safe to log.
+/// bodies are never included, so events are safe to log. The `Ory-Client-Installation-Id`
+/// header is kept: it is no credential, but it identifies the app install, so treat logged
+/// events as personal data.
 public struct OryNetworkRequest: Sendable, Hashable {
 
     /// The HTTP method, e.g. `GET` or `POST`.

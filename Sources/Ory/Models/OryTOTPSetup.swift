@@ -22,6 +22,10 @@ import Foundation
 /// Linking is a privileged change. On an older session it throws
 /// ``OryClientError/reauthenticationRequired``; re-authenticate with
 /// `OryLoginFlowOptions(refresh: true)` and retry.
+///
+/// Do not log a setup or the settings flow it came from: both carry the authenticator key, the
+/// flow in its `totp_secret_key` node and its QR code. Printing, interpolating, `dump`-ing or
+/// `po`-ing a setup shows only the size of ``qrCodePNG``, as a guard against logging it by mistake.
 public struct OryTOTPSetup: Sendable, Hashable {
 
     /// The QR code that encodes the authenticator app's setup URL, as PNG data.
@@ -34,5 +38,24 @@ public struct OryTOTPSetup: Sendable, Hashable {
     public init(qrCodePNG: Data, secret: String) {
         self.qrCodePNG = qrCodePNG
         self.secret = secret
+    }
+}
+
+extension OryTOTPSetup: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// The size of the QR code only, for example `OryTOTPSetup(qrCodePNG: 812 bytes)`.
+    public var description: String {
+        "OryTOTPSetup(qrCodePNG: \(qrCodePNG.count) bytes)"
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror with the size of the QR code only, so `dump` shows neither the secret nor the QR
+    /// code, which encodes the same key.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["qrCodePNG": "\(qrCodePNG.count) bytes"], displayStyle: .struct)
     }
 }

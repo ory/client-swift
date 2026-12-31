@@ -25,13 +25,15 @@ extension LiveFrontendRepository {
 
         switch response.status {
         case 200..<300, 400:
-            // Both statuses return the flow; completion is signaled by its state.
-            let dto = try response.decode(OrySDKAPI.RecoveryFlow.self)
-            if dto.state == .passedChallenge {
-                let continuation = ContinuationMapper.map(dto.continueWith)
-                return .completed(token: continuation.sessionToken, settingsFlowID: continuation.settings?.flowID)
+            let dto = try gateway.decodedFlow(response, as: OrySDKAPI.RecoveryFlow.self)
+            let continuation = ContinuationMapper.map(dto.continueWith)
+            // A completed flow that is submitted again can keep its state and report an error in its
+            // messages; only the submission that completes it carries a session token.
+            if dto.state == .passedChallenge, let token = continuation.sessionToken {
+                return .completed(token: token, settingsFlowID: continuation.settings?.flowID)
             }
-            return .pending(FlowMapper.recovery(dto))
+            let flow = FlowMapper.recovery(dto)
+            return .pending(response.status == 400 ? try rejectingCaptcha(flow) : flow)
         default:
             throw gateway.error(from: response)
         }

@@ -75,21 +75,17 @@ public struct OryKeychainSessionStorage: OrySessionStorage {
             markerKey: "\(service).\(account).install-marker",
             accessGroup: accessGroup
         ) {
-            SecItemDelete(baseQuery() as CFDictionary)
+            let (status, _) = readItem()
+            guard status == errSecSuccess else { return status }
+            return SecItemDelete(baseQuery() as CFDictionary)
         }
     }
 
     public func sessionToken() async throws -> String? {
-        var query = baseQuery()
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-
+        let (status, data) = readItem()
         switch status {
         case errSecSuccess:
-            guard let data = item as? Data, let token = String(data: data, encoding: .utf8) else {
+            guard let data, let token = String(data: data, encoding: .utf8) else {
                 throw OryKeychainError.unexpectedData
             }
             return token
@@ -98,6 +94,16 @@ public struct OryKeychainSessionStorage: OrySessionStorage {
         default:
             throw OryKeychainError.unhandled(status: status)
         }
+    }
+
+    private func readItem() -> (status: OSStatus, data: Data?) {
+        var query = baseQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return (status, item as? Data)
     }
 
     public func store(sessionToken: String) async throws {
@@ -128,11 +134,15 @@ public struct OryKeychainSessionStorage: OrySessionStorage {
         }
     }
 
-    /// Returns `true` when an existing item was updated, `false` when there was none.
+    /// Returns `true` when an existing item was updated, `false` when there was none. An update
+    /// keeps the item's protection class unless it names one, so it sets the class of the insert.
     private func update(_ data: Data) throws -> Bool {
         let status = SecItemUpdate(
             baseQuery() as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
+            [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ] as CFDictionary
         )
         switch status {
         case errSecSuccess: return true

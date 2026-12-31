@@ -1,7 +1,7 @@
 import Foundation
 
-/// Starting and submitting recovery flows — recovering access to an account, typically by
-/// email.
+/// Starting and submitting recovery flows — recovering access to an account with a code sent to
+/// an email address or a phone number.
 public protocol OryRecoveryFlow: Sendable {
 
     /// Starts a recovery flow.
@@ -13,17 +13,9 @@ public protocol OryRecoveryFlow: Sendable {
 
     /// Fetches an existing recovery flow by id.
     ///
-    /// Use it to continue a flow the server named — for example the replacement in
-    /// ``OryClientError/flowExpired(replacementFlowID:)``, which carries the message telling the
-    /// user the previous attempt took too long:
-    ///
-    /// ```swift
-    /// do {
-    ///     result = try await client.submitRecoveryFlow(flow, values: values, pressing: action)
-    /// } catch OryClientError.flowExpired(let replacementFlowID?) {
-    ///     flow = try await client.getRecoveryFlow(id: replacementFlowID)
-    /// }
-    /// ```
+    /// Use it to show a flow again whose ``OryFlow/id`` you kept. To continue after
+    /// ``OryClientError/flowExpired(replacementFlowID:)``, call
+    /// ``continueExpiredRecoveryFlow(replacementFlowID:options:)`` instead.
     ///
     /// - Parameter id: The flow's id.
     /// - Returns: The renderable recovery ``OryFlow``.
@@ -33,11 +25,40 @@ public protocol OryRecoveryFlow: Sendable {
 
     /// Submits the user's input to a recovery flow.
     ///
-    /// Recovery is multi-step: submitting the address sends a code, and submitting the code
-    /// completes recovery. Each intermediate step returns ``OryFlowResult/pending(_:)`` to
-    /// re-render (now showing the code field, or messages). On success the user is signed
-    /// into a privileged session — its token is stored for you — and
-    /// ``OryFlowResult/success(_:)`` carries an ``OryRecoveryResult`` whose
+    /// Recovery is multi-step, and Ory decides the steps. Each one returns
+    /// ``OryFlowResult/pending(_:)`` with the flow to render next, so follow
+    /// ``OryFlow/state`` and do not assume that every step appears:
+    ///
+    /// 1. ``OryFlowState/recoveryAwaitingAddress``: the user enters a recovery address of the
+    ///    account.
+    /// 2. ``OryFlowState/recoveryAwaitingAddressChoice``: the user picks where to send the code
+    ///    from the account's masked addresses, ``OryFlow/recoveryAddressActions``. Skipped when
+    ///    the account has no other address than the one entered.
+    /// 3. ``OryFlowState/recoveryConfirmingAddress``: the user enters the picked address in full.
+    ///    Skipped when they picked the address they entered in step 1.
+    /// 4. ``OryFlowState/recoveryAwaitingCode``: the user enters the code.
+    ///    ``OryFlow/resendCodeAction`` sends a new one.
+    ///
+    /// ``OryFlow/previousStepAction`` goes back from steps 3 and 4. Ory does not tell whether an
+    /// address is right: an unknown one in step 1, or a wrong one in step 3, leads to step 4 as
+    /// well, and no code arrives. So keep the way back visible there.
+    ///
+    /// A project that does not let the user choose the address has two steps instead:
+    /// ``OryFlowState/chooseMethod`` asks for the email address and ``OryFlowState/sentEmail``
+    /// for the code. New Ory Network projects use the four steps above. Rendering
+    /// ``OryFlow/nodes`` and ``OryFlow/actions`` covers both.
+    ///
+    /// A wrong code returns the same step with
+    /// ``OryUIMessage/ID/recoveryCodeInvalidOrAlreadyUsed``. After too many wrong codes the
+    /// returned flow is a new one that starts at the address and says why in its
+    /// ``OryFlow/messages``. The same happens when the code of a completed flow is sent again
+    /// more than a few seconds later. A new code, "Back" or another code in a completed flow
+    /// returns that flow in ``OryFlowState/passedChallenge`` with
+    /// ``OryUIMessage/ID/recoveryCodeInvalidOrAlreadyUsed``; it cannot complete again, so start a
+    /// new recovery flow.
+    ///
+    /// On success the user is signed into a privileged session — its token is stored for you —
+    /// and ``OryFlowResult/success(_:)`` carries an ``OryRecoveryResult`` whose
     /// ``OryRecoveryResult/settings`` handle points to the settings flow for setting a new
     /// password.
     ///
@@ -66,5 +87,39 @@ extension OryRecoveryFlow {
     /// See ``createRecoveryFlow(options:)``.
     public func createRecoveryFlow() async throws -> OryFlow {
         try await createRecoveryFlow(options: OryRecoveryFlowOptions())
+    }
+
+    /// Continues a recovery flow that expired, with the flow to show next.
+    ///
+    /// Returns the replacement the server prepared. When it named none, or that replacement is gone
+    /// as well, it creates a new flow with `options`.
+    ///
+    /// ```swift
+    /// do {
+    ///     result = try await client.submitRecoveryFlow(flow, values: values, pressing: action)
+    /// } catch OryClientError.flowExpired(let replacementFlowID) {
+    ///     flow = try await client.continueExpiredRecoveryFlow(replacementFlowID: replacementFlowID)
+    ///     values = flow.makeValues(keeping: values)
+    /// }
+    /// ```
+    ///
+    /// The replacement says in its ``OryFlow/messages`` that the previous attempt took too long. A
+    /// new flow does not: when the returned ``OryFlow/id`` is not `replacementFlowID`, show the
+    /// error's `localizedDescription` yourself.
+    ///
+    /// - Parameters:
+    ///   - replacementFlowID: The id from ``OryClientError/flowExpired(replacementFlowID:)``.
+    ///   - options: The options you created the expired flow with.
+    /// - Returns: The recovery ``OryFlow`` to render next.
+    /// - Throws: An ``OryClientError`` on network or server failure.
+    public func continueExpiredRecoveryFlow(
+        replacementFlowID: String?,
+        options: OryRecoveryFlowOptions = OryRecoveryFlowOptions()
+    ) async throws -> OryFlow {
+        try await successorOfExpiredFlow(
+            replacementFlowID: replacementFlowID,
+            get: getRecoveryFlow(id:),
+            create: { try await createRecoveryFlow(options: options) }
+        )
     }
 }

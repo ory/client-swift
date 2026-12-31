@@ -44,7 +44,9 @@ struct SignedInView: View {
 
                 Section("Account") {
                     NavigationLink("Account settings") {
+                        // A change such as linking TOTP raises the session's assurance level.
                         SettingsView(viewModel: SettingsViewModel(client: client))
+                            .onDisappear { Task { await onRefresh() } }
                     }
                 }
 

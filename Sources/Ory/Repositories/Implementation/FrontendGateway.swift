@@ -20,6 +20,15 @@ struct FrontendGateway: Sendable {
         return try response.success()
     }
 
+    /// Decodes the flow a submit returns. A submit can also be answered with a generic error in
+    /// place of the flow, such as `session_already_available` on a 400; that error is thrown.
+    func decodedFlow<Flow: Decodable, R: Decodable & Sendable>(_ response: HTTPResponse<R>, as type: Flow.Type) throws -> Flow {
+        if ErrorMapper.isGenericError(response.data) {
+            throw error(from: response)
+        }
+        return try response.decode(type)
+    }
+
     /// Maps a non-2xx response to the ``OryClientError`` describing what the app should do.
     ///
     /// The classification is driven by Ory's machine-readable `error.id` rather than the status

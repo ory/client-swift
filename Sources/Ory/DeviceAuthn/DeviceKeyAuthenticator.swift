@@ -47,9 +47,10 @@ public protocol OryDeviceKeyAuthenticator: Sendable {
     ///
     /// - Parameter challenge: The raw server nonce. Passed to App Attest unchanged — the
     ///   backend performs the composite hash itself.
-    /// - Throws: ``OryClientError/deviceAuthenticationUnavailable`` when the device cannot
-    ///   attest, or ``OryClientError/deviceAuthenticationFailed(underlying:)`` when the
-    ///   operation fails.
+    /// - Throws: ``OryDeviceAuthenticationError/unavailable`` when the device cannot
+    ///   attest, ``OryClientError/network(underlying:)`` when the attestation service is
+    ///   temporarily unavailable and a retry can succeed, or
+    ///   ``OryDeviceAuthenticationError/failed(underlying:)`` when the operation fails.
     func attestNewKey(challenge: Data) async throws -> OryDeviceKeyAttestation
 
     /// Signs a server challenge with a previously attested key, to step up to AAL2.
@@ -58,8 +59,11 @@ public protocol OryDeviceKeyAuthenticator: Sendable {
     ///   - keyID: The identifier of a key created by ``attestNewKey(challenge:)``.
     ///   - challenge: The raw server nonce. Passed to App Attest unchanged.
     /// - Returns: The assertion (signature) for the server to verify.
-    /// - Throws: ``OryClientError/deviceAuthenticationUnavailable`` when the device cannot
-    ///   sign, or ``OryClientError/deviceAuthenticationFailed(underlying:)`` when the
-    ///   operation fails (for example the key no longer exists).
+    /// - Throws: ``OryDeviceAuthenticationError/unavailable`` when the device cannot
+    ///   sign, ``OryDeviceAuthenticationError/notEnrolled`` when the key no longer exists
+    ///   (App Attest keys do not survive a restore to another device), or
+    ///   ``OryDeviceAuthenticationError/failed(underlying:)`` when the operation fails. After
+    ///   ``OryDeviceAuthenticationError/notEnrolled`` the client forgets the stored key, so
+    ///   throw it only when the key can never sign again.
     func generateAssertion(keyID: String, challenge: Data) async throws -> Data
 }

@@ -35,13 +35,19 @@ final class VerificationViewModel {
     func start() async {
         state = .loading
         submitError = nil
+        values = OryFormValues()
         do {
             let flow = if let existingFlowID {
                 try await client.getVerificationFlow(id: existingFlowID)
             } else {
                 try await client.createVerificationFlow()
             }
+            // OryClient cannot show a captcha, so a captcha-protected flow can never be submitted here.
+            guard !flow.requiresCaptcha else { throw OryClientError.captchaRequired }
             apply(flow)
+        } catch OryClientError.flowExpired(let replacementFlowID) {
+            // The flow another screen handed over expired before it was shown.
+            await continueExpiredFlow(replacementFlowID: replacementFlowID)
         } catch {
             state = .failed(error.localizedDescription)
         }
@@ -53,9 +59,7 @@ final class VerificationViewModel {
         submitError = nil
         defer { isSubmitting = false }
         do {
-            // "Resend code" asks for a new code, so it is sent without the code the user typed.
-            let submitted = action == flow.resendCodeAction ? flow.makeValues() : values
-            switch try await client.submitVerificationFlow(flow, values: submitted, pressing: action) {
+            switch try await client.submitVerificationFlow(flow, values: values, pressing: action) {
             case .success:
                 state = .verified
             case let .pending(nextFlow):
@@ -64,8 +68,38 @@ final class VerificationViewModel {
                 // A result added in a later OryClient release that this app does not handle yet.
                 submitError = "This step isn't supported in this version of the app."
             }
+        } catch OryClientError.flowExpired(let replacementFlowID) {
+            await continueExpiredFlow(replacementFlowID: replacementFlowID)
         } catch {
             submitError = error.localizedDescription
+        }
+    }
+
+    /// The user took too long. The client returns the flow to continue with: the replacement the
+    /// server prepared, or a new one. The entries the user typed stay.
+    private func continueExpiredFlow(replacementFlowID: String?) async {
+        do {
+            let flow = try await client.continueExpiredVerificationFlow(replacementFlowID: replacementFlowID)
+            guard !flow.requiresCaptcha else {
+                state = .failed(OryClientError.captchaRequired.localizedDescription)
+                return
+            }
+            apply(flow)
+            // The server's replacement says what happened; a new flow does not.
+            if flow.id != replacementFlowID {
+                submitError = OryClientError.flowExpired(replacementFlowID: nil).localizedDescription
+            }
+        } catch {
+            show(error)
+        }
+    }
+
+    /// Shows `error` on the form, or in its place when no flow loaded yet.
+    private func show(_ error: any Error) {
+        if case .form = state {
+            submitError = error.localizedDescription
+        } else {
+            state = .failed(error.localizedDescription)
         }
     }
 
@@ -76,7 +110,7 @@ final class VerificationViewModel {
     }
 
     private func apply(_ flow: OryFlow) {
-        values = flow.makeValues()
+        values = flow.makeValues(keeping: values)
         submitError = nil
         state = .form(flow)
     }

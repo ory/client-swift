@@ -49,7 +49,7 @@ final class PINLoginViewModel {
         do {
             let authenticated = try await client.loginWithDevice(pin: pin)
             onSignedIn(authenticated.session)
-        } catch OryClientError.deviceAuthenticationInvalidPIN {
+        } catch OryClientError.deviceAuthentication(.invalidPIN) {
             failedAttempts += 1
             if failedAttempts >= maxAttemptsBeforeLockoutHint {
                 isLikelyLocked = true
@@ -57,8 +57,12 @@ final class PINLoginViewModel {
             } else {
                 errorMessage = "That PIN is incorrect. Please try again."
             }
-        } catch OryClientError.deviceAuthenticationNotEnrolled {
+        } catch OryClientError.deviceAuthentication(.notEnrolled) {
             errorMessage = "PIN sign-in isn't set up on this device. Sign in with your password, then enable it in settings."
+        } catch OryClientError.deviceAuthentication(.firstFactorNotAllowed) {
+            // The project does not accept this key without a password. The client checked before
+            // unlocking the PIN, so no attempt was counted; the key still works for step-up.
+            errorMessage = "This project doesn't allow PIN sign-in without a password. Sign in with your password."
         } catch {
             errorMessage = error.localizedDescription
         }

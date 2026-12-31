@@ -46,7 +46,7 @@ struct SessionTokenRaceTests {
         let reference = ClientReference()
         let frontend = FakeFrontendRepository(
             currentSession: .failure(.sessionExpired),
-            submitLogin: .success(.success(session: Sample.session(), token: "ory_st_new")),
+            submitLogin: .success(.success(session: Sample.session(identity: Sample.identity()), token: "ory_st_new")),
             duringCurrentSession: {
                 _ = try await reference.client?.submitLoginFlow(
                     Sample.loginFlow(),

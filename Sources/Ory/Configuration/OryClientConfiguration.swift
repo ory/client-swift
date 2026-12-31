@@ -23,7 +23,13 @@ import Foundation
 public struct OryClientConfiguration: Sendable {
 
     /// The base URL of your Ory project, for example
-    /// `https://your-slug.projects.oryapis.com`.
+    /// `https://your-slug.projects.oryapis.com`. For a self-hosted server, it must have the
+    /// same origin (scheme, host, and port) as `serve.public.base_url`, or the client refuses
+    /// to submit flows.
+    ///
+    /// It must use `https`. `http` works only for a server on the same machine, for example in
+    /// the Simulator: `localhost`, `127.0.0.1` or `[::1]`. With any other URL every request throws
+    /// ``OryClientError/unexpectedResponse(underlying:)`` and nothing is sent.
     public let projectURL: URL
 
     /// Where the session token is persisted. Defaults to ``OryKeychainSessionStorage``
@@ -49,6 +55,57 @@ public struct OryClientConfiguration: Sendable {
 
     /// An optional hook to observe network activity (logging, metrics, Sentry).
     public let networkObserver: (any OryNetworkObserver)?
+
+    /// How many seconds a request may go without new data from the server before it fails with
+    /// ``OryClientError/network(underlying:)`` and `URLError.timedOut`. Defaults to 60.
+    ///
+    /// The time starts again whenever data arrives, so this is not a limit for the whole call. To
+    /// limit a whole call, cancel the task that awaits it.
+    ///
+    /// Keep it above 30 seconds. On Ory Network a submit waits for your project's web hooks until
+    /// 30 seconds after the request started. With a shorter timeout the app reports a network
+    /// error, although Ory may still create the account or the session.
+    ///
+    /// ```swift
+    /// let config = OryClientConfiguration(projectURL: projectURL, requestTimeout: 45)
+    /// ```
+    public let requestTimeout: TimeInterval
+
+    /// The public keys the client accepts from the server, or an empty array, the default, to accept
+    /// every server the system trusts.
+    ///
+    /// Each pin is the base64-encoded SHA-256 hash of a public key (SubjectPublicKeyInfo). A
+    /// connection needs one of the keys anywhere in the server's certificate chain, in addition to
+    /// the validation of the system. Otherwise the call throws ``OryClientError/network(underlying:)``
+    /// with ``OryCertificatePinningError`` and sends nothing. With a malformed pin or an
+    /// `http` project URL every request throws ``OryClientError/unexpectedResponse(underlying:)``.
+    ///
+    /// - Warning: When no pin matches any more, nobody can sign in. Pin only when you control the
+    ///   certificates, usually on a self-hosted server. On Ory Network, also with a custom domain,
+    ///   Ory renews the certificates and can change the certificate authority.
+    ///
+    /// Always add the pin of a backup key. To replace pins without an update of your app, load them
+    /// from a server of your own before you create the client. The README shows how to compute a pin.
+    ///
+    /// ```swift
+    /// let config = OryClientConfiguration(
+    ///     projectURL: projectURL,
+    ///     pinnedPublicKeys: [currentKeyPin, backupKeyPin]
+    /// )
+    /// ```
+    public let pinnedPublicKeys: [String]
+
+    /// Whether every request carries the `Ory-Client-Installation-Id` header with
+    /// ``OryInstallationID/current()``, so Ory can tell requests from a new install apart.
+    /// Defaults to `true`.
+    ///
+    /// Set it to `false` when your app must not send a device identifier, for example before
+    /// the user consents to it. The client then neither creates nor sends the ID. Calling
+    /// ``OryInstallationID/current()`` still creates it.
+    public let sendsInstallationID: Bool
+
+    /// Where the installation ID is kept. Only tests change it.
+    var installationIDStore: InstallationIDStore = .shared
 
     /// Which `URLSession` API the client sends requests with. Only `OrySimulator`
     /// changes it, through `usingLegacyDataTaskTransport()`.
@@ -87,16 +144,20 @@ public struct OryClientConfiguration: Sendable {
     /// the new PIN. Defaults to ``OryPINPolicy/default``.
     public let pinPolicy: OryPINPolicy
 
-    /// The default ``biometricSignInReason``.
-    public static let defaultBiometricSignInReason = "Confirm it's you to continue."
+    /// The default ``biometricSignInReason``, in the app's language.
+    public static var defaultBiometricSignInReason: String {
+        OryLocalizer.current.text("client.biometric.sign_in_reason")
+    }
 
-    /// The default ``biometricEnrollReason``.
-    public static let defaultBiometricEnrollReason = "Confirm it's you to set up sign-in on this device."
+    /// The default ``biometricEnrollReason``, in the app's language.
+    public static var defaultBiometricEnrollReason: String {
+        OryLocalizer.current.text("client.biometric.enroll_reason")
+    }
 
     /// Creates a configuration.
     ///
     /// - Parameters:
-    ///   - projectURL: The base URL of your Ory project.
+    ///   - projectURL: The base URL of your Ory project. It must use `https`, see ``projectURL``.
     ///   - sessionStorage: Where the session token is persisted. Defaults to `nil`, which
     ///     selects the system Keychain via ``OryKeychainSessionStorage/init(projectURL:accessGroup:)``
     ///     scoped to `projectURL`.
@@ -109,6 +170,12 @@ public struct OryClientConfiguration: Sendable {
     ///     applied in order. Defaults to none.
     ///   - networkObserver: An optional ``OryNetworkObserver`` to observe requests and
     ///     responses, for example ``OryConsoleNetworkObserver`` in debug builds.
+    ///   - requestTimeout: How many seconds a request may go without new data from the server.
+    ///     Defaults to 60. Keep it above 30, see ``requestTimeout``.
+    ///   - pinnedPublicKeys: The public keys the client accepts from the server. Defaults to none,
+    ///     which accepts every server the system trusts. Read ``pinnedPublicKeys`` before you set it.
+    ///   - sendsInstallationID: Whether requests carry the installation ID header. Defaults to
+    ///     `true`. See ``sendsInstallationID``.
     ///   - deviceKeyAuthenticator: How device authentication signs and attests. Defaults
     ///     to ``OryAppAttestKeyAuthenticator``. Override only on the Simulator.
     ///   - biometricAuthenticator: How biometric verification is performed before signing
@@ -126,6 +193,9 @@ public struct OryClientConfiguration: Sendable {
         requestInterceptors: [any OryRequestInterceptor] = [],
         responseInterceptors: [any OryResponseInterceptor] = [],
         networkObserver: (any OryNetworkObserver)? = nil,
+        requestTimeout: TimeInterval = 60,
+        pinnedPublicKeys: [String] = [],
+        sendsInstallationID: Bool = true,
         deviceKeyAuthenticator: OryDeviceKeyAuthenticator = OryAppAttestKeyAuthenticator(),
         biometricAuthenticator: OryBiometricAuthenticator = OryLocalAuthenticationBiometricAuthenticator(),
         biometricSignInReason: String = OryClientConfiguration.defaultBiometricSignInReason,
@@ -138,6 +208,9 @@ public struct OryClientConfiguration: Sendable {
         self.requestInterceptors = requestInterceptors
         self.responseInterceptors = responseInterceptors
         self.networkObserver = networkObserver
+        self.requestTimeout = requestTimeout
+        self.pinnedPublicKeys = pinnedPublicKeys
+        self.sendsInstallationID = sendsInstallationID
         self.deviceKeyAuthenticator = deviceKeyAuthenticator
         self.biometricAuthenticator = biometricAuthenticator
         self.biometricSignInReason = biometricSignInReason

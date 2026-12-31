@@ -55,7 +55,8 @@ public extension OryNodeGroup {
     /// Authenticator-app one-time passwords.
     static let totp = OryNodeGroup(rawValue: "totp")
 
-    /// Backup recovery codes. OryClient cannot complete this method: hide the actions in this group.
+    /// Backup codes: a second factor in login, and creating, showing and turning off the codes in
+    /// settings. See ``OryFlow/lookupSecrets``.
     static let lookupSecret = OryNodeGroup(rawValue: "lookup_secret")
 
     /// Security keys and platform authenticators used as a second factor. OryClient cannot complete this method: hide the actions in this group.
@@ -133,14 +134,48 @@ public enum OryNodeContent: Sendable, Hashable {
     case input(OryInputField)
 
     /// Informational text to display, such as the secret of an authenticator app. Show
-    /// ``OryUIMessage/text``, or translate it from its ``OryUIMessage/id`` and
-    /// ``OryUIMessage/context``.
+    /// ``OryUIMessage/localizedText``, which is in the app's language, or build your own wording
+    /// from its ``OryUIMessage/id`` and ``OryUIMessage/context``.
     case text(OryUIMessage)
 
     /// An image to display, such as a QR code.
     case image(url: URL)
 
     /// A link the user can follow, such as "Continue" after a verification. Show the label's
-    /// ``OryUIMessage/text``.
+    /// ``OryUIMessage/localizedText``, which is in the app's language.
     case link(label: OryUIMessage, url: URL)
+}
+
+extension OryNodeContent: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// A description of the content. An ``image(url:)`` with a `data:` URL leaves out its
+    /// contents, because the TOTP QR code encodes the authenticator key.
+    public var description: String {
+        switch self {
+        case let .input(field): "input(\(String(reflecting: field)))"
+        case let .text(message): "text(\(message))"
+        case let .image(url): "image(url: \(Self.describe(url)))"
+        case let .link(label, url): "link(label: \(label), url: \(url))"
+        }
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror that leaves out the contents of a `data:` image URL, so `dump` and `po`
+    /// do not show the TOTP QR code.
+    public var customMirror: Mirror {
+        switch self {
+        case let .input(field): Mirror(self, children: ["input": field], displayStyle: .enum)
+        case let .text(message): Mirror(self, children: ["text": message], displayStyle: .enum)
+        case let .image(url): Mirror(self, children: ["image": Self.describe(url)], displayStyle: .enum)
+        case let .link(label, url): Mirror(self, children: ["link": (label: label, url: url)], displayStyle: .enum)
+        }
+    }
+
+    private static func describe(_ url: URL) -> String {
+        url.scheme == "data" ? "data:… (\(url.absoluteString.count) characters)" : url.absoluteString
+    }
 }

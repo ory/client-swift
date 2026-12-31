@@ -6,15 +6,19 @@ struct VerificationView: View {
     @State private var viewModel: VerificationViewModel
     private let successMessage: String
     private let continueTitle: String
+    private let onSkip: (() -> Void)?
 
+    /// `onSkip` offers "Skip for now" to a user who is already signed in.
     init(
         viewModel: VerificationViewModel,
         successMessage: String = "Your address has been verified. Sign in to finish.",
-        continueTitle: String = "Continue to sign in"
+        continueTitle: String = "Continue to sign in",
+        onSkip: (() -> Void)? = nil
     ) {
         _viewModel = State(wrappedValue: viewModel)
         self.successMessage = successMessage
         self.continueTitle = continueTitle
+        self.onSkip = onSkip
     }
 
     var body: some View {
@@ -31,6 +35,13 @@ struct VerificationView: View {
                     submitError: viewModel.submitError
                 ) { action in
                     Task { await viewModel.submit(pressing: action) }
+                }
+                .safeAreaInset(edge: .bottom) {
+                    if let onSkip {
+                        Button("Skip for now", action: onSkip)
+                            .padding()
+                            .disabled(viewModel.isSubmitting)
+                    }
                 }
 
             case .verified:

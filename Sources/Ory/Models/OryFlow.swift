@@ -31,7 +31,7 @@ public enum OryFlowKind: String, Sendable, Hashable {
 ///     case let .input(field):
 ///         // render a text field bound to field.name
 ///     case let .text(message):
-///         // render message.text as an informational label
+///         // render message.localizedText as an informational label
 ///     default:
 ///         // images, links, and node kinds added in later releases
 ///         break
@@ -53,6 +53,10 @@ public enum OryFlowKind: String, Sendable, Hashable {
 /// Two flows are equal when every value matches, including the hidden values Ory sent. A flow
 /// that comes back from a submit is a new value even when it has the same ``id``, so
 /// `onChange(of:)` sees each new step and each new set of messages.
+///
+/// Printing, interpolating or `dump`-ing a flow leaves out ``submittedIdentifier``, the hidden
+/// values Ory sent, such as the CSRF token, and the ``OryInputField/value`` of its fields. This is a
+/// guard against logging them by mistake; the properties still return them.
 public struct OryFlow: Sendable, Hashable, Identifiable {
 
     /// The flow's unique identifier.
@@ -99,7 +103,9 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
     /// rejects a listed kind of key that is locked, not confirmed, or whose attestation expired.
     ///
     /// Offer ``OryDeviceLogin/loginWithDevice(pin:)`` signed out only for a key whose method is
-    /// listed, so the user never confirms Face ID for a sign-in the server rejects:
+    /// listed. The call checks the list of its own login flow as well and throws
+    /// ``OryDeviceAuthenticationError/firstFactorNotAllowed`` before any prompt, so the user never
+    /// confirms Face ID for a sign-in the server rejects:
     ///
     /// ```swift
     /// let canUseBiometrics = flow.firstFactorDeviceMethods.contains(.biometric)
@@ -143,6 +149,21 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
     /// ```
     public let submittedIdentifier: String?
 
+    /// Whether the project protects this flow with a captcha challenge.
+    ///
+    /// OryClient cannot show or solve the challenge, so a submit of such a flow throws
+    /// ``OryClientError/captchaRequired``. Check this before rendering a login, registration,
+    /// recovery or verification flow, and tell the user that this sign-in is not available in
+    /// the app:
+    ///
+    /// ```swift
+    /// let flow = try await client.createLoginFlow()
+    /// if flow.requiresCaptcha {
+    ///     showUnsupportedSignIn()
+    /// }
+    /// ```
+    public let requiresCaptcha: Bool
+
     /// Carries everything needed to submit: the action URL, method, and the hidden
     /// and default field values. Not exposed to integrators.
     let submission: OrySubmission
@@ -161,6 +182,7 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
         activeMethod: OryNodeGroup? = nil,
         state: OryFlowState? = nil,
         submittedIdentifier: String? = nil,
+        requiresCaptcha: Bool = false,
         submission: OrySubmission
     ) {
         self.id = id
@@ -175,6 +197,7 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
         self.activeMethod = activeMethod
         self.state = state
         self.submittedIdentifier = submittedIdentifier
+        self.requiresCaptcha = requiresCaptcha
         self.submission = submission
     }
 
@@ -195,7 +218,8 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
         firstFactorDeviceMethods: Set<OryDeviceAuthenticationMethod> = [],
         activeMethod: OryNodeGroup? = nil,
         state: OryFlowState? = nil,
-        submittedIdentifier: String? = nil
+        submittedIdentifier: String? = nil,
+        requiresCaptcha: Bool = false
     ) {
         self.init(
             id: id,
@@ -210,6 +234,7 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
             activeMethod: activeMethod,
             state: state,
             submittedIdentifier: submittedIdentifier,
+            requiresCaptcha: requiresCaptcha,
             submission: .placeholder
         )
     }
@@ -250,38 +275,73 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
         return methods
     }
 
-    /// The button that returns to the previous step of a two-step registration, where the user
-    /// can change their profile details.
+    /// The button that returns to the previous step, in a two-step registration and in a recovery
+    /// where the user can choose the address. Press it with ``makeValues()``. `nil` on the first
+    /// step and in flows without step navigation.
     ///
     /// Two-step registration first collects the profile (the identity traits) with the
     /// ``OryNodeGroup/profile`` action, then offers the credential methods in
-    /// ``availableMethods``. On that second step, press this action with ``makeValues()`` to go
-    /// back. `nil` on the first step and in other flows.
+    /// ``availableMethods``. This action goes from the credential step to the profile step, where
+    /// the user can change their details, or from the one-time-code step to the credential methods.
+    ///
+    /// In a recovery flow it goes from ``OryFlowState/recoveryConfirmingAddress`` and
+    /// ``OryFlowState/recoveryAwaitingCode`` to the address choice, or to the address field when
+    /// there was nothing to choose. The address choice has no such button: to let the user enter
+    /// another address there, start a new recovery flow.
     ///
     /// Identifier-first login has no such button: the identifier step is followed by the
     /// methods for that account. To let the user change the identifier, start a new login flow.
     public var previousStepAction: OryInputField? {
-        actions.first { $0.name == .screen && $0.value == "previous" }
+        actions.first { $0.name == .screen }
     }
 
     /// The button that sends a new one-time code, once the flow has sent one.
     ///
-    /// Show it next to the code field as "Resend code". Press it with ``makeValues()`` and
-    /// without the code the user typed; the server sends a new code and returns
+    /// Show it next to the code field as "Resend code". Press it with the form's values; the
+    /// client sends the `code` field empty, so neither a code the user typed nor one the server
+    /// prefilled is checked. The server sends a new code and returns
     /// ``OryFlowResult/pending(_:)`` with the same step:
     ///
     /// ```swift
     /// if let resend = flow.resendCodeAction {
-    ///     let result = try await client.submitLoginFlow(flow, values: flow.makeValues(), pressing: resend)
+    ///     let result = try await client.submitLoginFlow(flow, values: values, pressing: resend)
     /// }
     /// ```
     ///
     /// The step after sending a code carries a message saying so — message id 1010014 on login,
-    /// 1040005 on registration, 1060003 on recovery, and 1080003 on verification.
+    /// 1040005 on registration, 1060003 on recovery (1060004 when the user can choose the recovery
+    /// address), and 1080003 on verification.
     ///
     /// `nil` before a code was sent and in flows without one-time codes.
     public var resendCodeAction: OryInputField? {
-        actions.first { $0.group == .code && ($0.name == .resend || $0.name == .email) }
+        var names: Set<OryFieldName> = [.resend, .email]
+        if state == .recoveryAwaitingCode {
+            names.insert(.recoveryConfirmAddress)
+        }
+        return actions.first { $0.group == .code && names.contains($0.name) }
+    }
+
+    /// The recovery addresses the user can choose from, one button per address, in a recovery flow
+    /// at ``OryFlowState/recoveryAwaitingAddressChoice``. Empty in every other flow and step.
+    ///
+    /// The ``OryInputField/label`` is the masked address, for example `al****@example.com`. Press
+    /// the one the user picks with ``makeValues()``:
+    ///
+    /// ```swift
+    /// ForEach(flow.recoveryAddressActions, id: \.self) { address in
+    ///     Button(address.label?.localizedText ?? "") {
+    ///         Task { await submit(flow, pressing: address) }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The ``OryInputField/value`` is an opaque token that is valid in this flow only. Do not
+    /// show, store or compare it.
+    ///
+    /// See ``OryRecoveryFlow/submitRecoveryFlow(_:values:pressing:)`` for the steps before and
+    /// after this one.
+    public var recoveryAddressActions: [OryInputField] {
+        actions.filter { $0.group == .code && $0.name == .recoverySelectAddress }
     }
 
     /// The QR code and secret for linking an authenticator app, in a settings flow that offers
@@ -308,6 +368,73 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
     /// ``makeValues()``. Unlinking is a privileged change, like linking.
     public var totpUnlinkAction: OryInputField? {
         actions.first { $0.group == .totp && $0.name == .totpUnlink }
+    }
+
+    /// The backup codes a settings flow shows, in server order. Empty until the user pressed
+    /// ``lookupSecretRevealAction`` or ``lookupSecretRegenerateAction``, and in other flows.
+    ///
+    /// Backup codes are a second factor for when the authenticator app is out of reach. A
+    /// settings flow offers them in four steps, each a ``OryNodeGroup/lookupSecret`` action
+    /// pressed with ``makeValues()``:
+    ///
+    /// 1. ``lookupSecretRegenerateAction`` creates a new set and returns it as
+    ///    ``OryFlowResult/pending(_:)`` with ``lookupSecrets`` filled.
+    /// 2. ``lookupSecretConfirmAction`` saves that set, after the user stored the codes. Until then
+    ///    the old set, if any, keeps working.
+    /// 3. ``lookupSecretRevealAction`` shows the saved set again, with used codes marked.
+    /// 4. ``lookupSecretDisableAction`` turns backup codes off.
+    ///
+    /// Each is a privileged change, so on an older session the submit throws
+    /// ``OryClientError/reauthenticationRequired``.
+    ///
+    /// To sign in with a code, submit it as ``OryFieldName/lookupSecret`` in a second-factor login
+    /// flow (`OryLoginFlowOptions(aal: .aal2)`), pressing its ``OryNodeGroup/lookupSecret``
+    /// action.
+    public var lookupSecrets: [OryLookupSecret] {
+        let list = nodes(in: .lookupSecret).first { $0.id == "lookup_secret_codes" }
+        guard case let .text(message)? = list?.content, case let .array(entries)? = message.context["secrets"] else {
+            return []
+        }
+        return entries.compactMap(Self.lookupSecret)
+    }
+
+    /// The settings button that shows the saved backup codes, when the user has some.
+    public var lookupSecretRevealAction: OryInputField? {
+        lookupSecretAction(.lookupSecretReveal)
+    }
+
+    /// The settings button that creates a new set of backup codes.
+    public var lookupSecretRegenerateAction: OryInputField? {
+        lookupSecretAction(.lookupSecretRegenerate)
+    }
+
+    /// The settings button that saves a newly created set, offered after
+    /// ``lookupSecretRegenerateAction``.
+    public var lookupSecretConfirmAction: OryInputField? {
+        lookupSecretAction(.lookupSecretConfirm)
+    }
+
+    /// The settings button that turns backup codes off, when the user has some.
+    public var lookupSecretDisableAction: OryInputField? {
+        lookupSecretAction(.lookupSecretDisable)
+    }
+
+    private func lookupSecretAction(_ name: OryFieldName) -> OryInputField? {
+        actions.first { $0.group == .lookupSecret && $0.name == name }
+    }
+
+    /// Reads one entry of the codes node's `secrets` context: `secret` for an unused code,
+    /// `used_at` for a used one.
+    private static func lookupSecret(_ entry: OryJSONValue) -> OryLookupSecret? {
+        guard case let .object(message) = entry, case let .object(context)? = message["context"] else { return nil }
+        if case let .string(code)? = context["secret"] {
+            return OryLookupSecret(code: code)
+        }
+        guard context["used_at"] != nil || context["used_at_unix"] != nil else { return nil }
+        if case let .string(usedAt)? = context["used_at"] {
+            return OryLookupSecret(usedAt: ISO8601DateFormatter().date(from: usedAt))
+        }
+        return OryLookupSecret(usedAt: nil)
     }
 
     /// Decodes a base64 `data:` URL, which is how Ory embeds the TOTP QR code.
@@ -356,8 +483,54 @@ public struct OryFlow: Sendable, Hashable, Identifiable {
                 ? value.trimmingCharacters(in: .whitespacesAndNewlines)
                 : value
         }
+        // A prefilled code, as Ory sets after a link in a code email was opened, would be
+        // checked instead of a new code being sent.
+        if action == resendCodeAction {
+            fields[OryFieldName.code.rawValue] = ""
+        }
         fields[action.name.rawValue] = action.value ?? ""
         return (submission.action, fields)
+    }
+}
+
+extension OryFlow: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// A description of the flow's step, messages, nodes and actions, without
+    /// ``submittedIdentifier`` and the hidden values the client submits.
+    public var description: String {
+        "OryFlow(id: \(id), kind: \(kind), expiresAt: \(String(describing: expiresAt)), messages: \(messages), "
+            + "nodes: \(nodes), actions: \(actions), requestedAAL: \(String(describing: requestedAAL)), "
+            + "isRefresh: \(isRefresh), firstFactorDeviceMethods: \(firstFactorDeviceMethods), "
+            + "activeMethod: \(String(describing: activeMethod)), state: \(String(describing: state)), "
+            + "requiresCaptcha: \(requiresCaptcha))"
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror without ``submittedIdentifier`` and the hidden values, so `dump` and `po` do
+    /// not show them.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "id": id,
+                "kind": kind,
+                "expiresAt": expiresAt as Any,
+                "messages": messages,
+                "nodes": nodes,
+                "actions": actions,
+                "requestedAAL": requestedAAL as Any,
+                "isRefresh": isRefresh,
+                "firstFactorDeviceMethods": firstFactorDeviceMethods,
+                "activeMethod": activeMethod as Any,
+                "state": state as Any,
+                "requiresCaptcha": requiresCaptcha,
+            ],
+            displayStyle: .struct
+        )
     }
 }
 

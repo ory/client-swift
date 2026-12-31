@@ -29,8 +29,8 @@ extension LiveFrontendRepository {
                 continuation: ContinuationMapper.map(dto.continueWith)
             )
         case 400:
-            let dto = try response.decode(OrySDKAPI.LoginFlow.self)
-            return .pending(FlowMapper.login(dto))
+            let dto = try gateway.decodedFlow(response, as: OrySDKAPI.LoginFlow.self)
+            return .pending(try rejectingCaptcha(FlowMapper.login(dto)))
         default:
             throw gateway.error(from: response)
         }

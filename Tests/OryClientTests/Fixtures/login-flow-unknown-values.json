@@ -26,6 +26,7 @@
           "name": "future_field",
           "type": "future_input_type",
           "autocomplete": "future-hint",
+          "inputmode": "future-mode",
           "disabled": false
         }
       }

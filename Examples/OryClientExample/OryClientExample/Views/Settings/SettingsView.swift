@@ -4,9 +4,12 @@ import SwiftUI
 struct SettingsView: View {
 
     @State private var viewModel: SettingsViewModel
+    private let preferredMethod: OryNodeGroup?
 
-    init(viewModel: SettingsViewModel) {
+    /// `preferredMethod` opens a section first, for example the password after recovery.
+    init(viewModel: SettingsViewModel, preferredMethod: OryNodeGroup? = nil) {
         _viewModel = State(wrappedValue: viewModel)
+        self.preferredMethod = preferredMethod
     }
 
     var body: some View {
@@ -20,7 +23,8 @@ struct SettingsView: View {
                     flow: flow,
                     values: $viewModel.values,
                     isSubmitting: viewModel.isSubmitting,
-                    submitError: viewModel.submitError
+                    submitError: viewModel.submitError,
+                    preferredMethod: preferredMethod
                 ) { action in
                     Task { await viewModel.submit(pressing: action) }
                 }
@@ -54,11 +58,11 @@ struct SettingsView: View {
         .navigationTitle("Account settings")
         .task { await viewModel.start() }
         .sheet(isPresented: Binding(
-            get: { viewModel.reauthentication != nil },
-            set: { if !$0 { viewModel.cancelReauthentication() } }
+            get: { viewModel.confirmation != nil },
+            set: { if !$0 { viewModel.cancelConfirmation() } }
         )) {
-            if let reauthentication = viewModel.reauthentication {
-                NavigationStack { LoginView(viewModel: reauthentication) }
+            if let confirmation = viewModel.confirmation {
+                NavigationStack { LoginView(viewModel: confirmation) }
             }
         }
     }

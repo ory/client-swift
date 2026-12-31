@@ -24,9 +24,27 @@ struct LoginView: View {
                 ) { action in
                     Task { await viewModel.submit(pressing: action) }
                 }
+                .safeAreaInset(edge: .top) {
+                    // The second step of an identifier-first login has no identifier field.
+                    if let identifier = flow.submittedIdentifier {
+                        HStack {
+                            Text("Signing in as \(identifier)")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button("Use another account") { Task { await viewModel.start() } }
+                                .disabled(viewModel.isSubmitting)
+                        }
+                        .font(.footnote)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .background(.bar)
+                    }
+                }
                 .safeAreaInset(edge: .bottom) {
                     if viewModel.showsForgotPassword {
                         Button("Forgot password?") { viewModel.forgotPassword() }
+                            .fontWeight(viewModel.emphasizesForgotPassword ? .semibold : .regular)
                             .padding()
                             .disabled(viewModel.isSubmitting)
                     }

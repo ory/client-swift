@@ -10,3 +10,15 @@ import Foundation
 struct LiveFrontendRepository: ElementsConfigurationRepository, SessionRepository, LoginRepository, RegistrationRepository, VerificationRepository, RecoveryRepository, SettingsRepository {
     let gateway: FrontendGateway
 }
+
+extension LiveFrontendRepository {
+
+    /// Kratos answers a submit without a solved captcha with HTTP 400 and the flow carrying
+    /// message 4000038, so returning it as pending would let the user retry forever.
+    func rejectingCaptcha(_ flow: OryFlow) throws -> OryFlow {
+        if flow.messages.contains(where: { $0.id == .captchaFailed }) {
+            throw OryClientError.captchaRequired
+        }
+        return flow
+    }
+}

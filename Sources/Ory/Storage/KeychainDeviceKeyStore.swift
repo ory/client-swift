@@ -70,41 +70,51 @@ public struct OryKeychainDeviceKeyStore: OryDeviceKeyStore {
     /// not — leaving a stored id that points at a key that no longer exists. Clearing the
     /// record on a fresh install turns that into a clean "not enrolled" state instead of a
     /// signature failure the first time the user tries to sign in.
+    ///
+    /// The PIN sealing key and the biometric binding also survive, and only the record names them,
+    /// so they go first. A search by tag prefix would find the live keys of other projects too.
     private func clearStaleKeyOnFreshInstall() {
         KeychainInstallMarker.clearStaleStateOnFreshInstall(
             markerKey: "\(service).\(account).install-marker",
             accessGroup: accessGroup
         ) {
-            SecItemDelete(baseQuery() as CFDictionary)
+            let (status, key) = readRecord()
+            guard status == errSecSuccess else { return status }
+            if let pinSecret = key?.pinSecret {
+                OrySecureEnclavePINSealingKeyProvider().deleteKey(tag: pinSecret.sealingKeyTag)
+            }
+            if let key, key.userVerification == .platform {
+                OryLocalAuthenticationBiometricAuthenticator.deleteBinding(keyID: key.localKeyID)
+            }
+            return SecItemDelete(baseQuery() as CFDictionary)
         }
     }
 
     public func enrolledKey() async throws -> OryStoredDeviceKey? {
-        var query = baseQuery()
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-
+        let (status, key) = readRecord()
         switch status {
         case errSecSuccess:
-            // A record this build cannot read — written by a newer SDK, or corrupt — reads as
-            // "not enrolled" rather than as a storage failure. The app then offers enrollment,
-            // which overwrites it; reporting an error instead would leave every device-authn
-            // entry point permanently broken with nothing the user could do about it.
-            guard let data = item as? Data,
-                  let key = try? JSONDecoder().decode(OryStoredDeviceKey.self, from: data),
-                  key.schemaVersion == OryStoredDeviceKey.currentSchemaVersion
-            else {
-                return nil
-            }
             return key
         case errSecItemNotFound:
             return nil
         default:
             throw OryKeychainError.unhandled(status: status)
         }
+    }
+
+    /// A record this build cannot decode — written by a newer SDK, or corrupt — gives no key, which
+    /// reads as "not enrolled" rather than as a storage failure. The app then offers enrollment,
+    /// which overwrites it; reporting an error instead would leave every device-authn entry point
+    /// permanently broken with nothing the user could do about it.
+    private func readRecord() -> (status: OSStatus, key: OryStoredDeviceKey?) {
+        var query = baseQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let key = (item as? Data).flatMap { try? JSONDecoder().decode(OryStoredDeviceKey.self, from: $0) }
+        return (status, key)
     }
 
     public func store(_ key: OryStoredDeviceKey) async throws {
@@ -131,11 +141,15 @@ public struct OryKeychainDeviceKeyStore: OryDeviceKeyStore {
         }
     }
 
-    /// Returns `true` when an existing item was updated, `false` when there was none.
+    /// Returns `true` when an existing item was updated, `false` when there was none. An update
+    /// keeps the item's protection class unless it names one, so it sets the class of the insert.
     private func update(_ data: Data) throws -> Bool {
         let status = SecItemUpdate(
             baseQuery() as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
+            [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            ] as CFDictionary
         )
         switch status {
         case errSecSuccess: return true

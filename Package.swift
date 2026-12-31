@@ -4,6 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "Ory",
+    defaultLocalization: "en",
     platforms: [
         .iOS(.v14),
         .macOS(.v14),
@@ -28,8 +29,8 @@ let package = Package(
     dependencies: [
         // Used only by the OrySimulator target to build a self-signed attestation
         // chain for the Simulator. Not a dependency of the Ory product.
-        .package(url: "https://github.com/apple/swift-certificates.git", exact: "1.19.2"),
-        .package(url: "https://github.com/jedisct1/swift-sodium.git", exact: "0.11.0"),
+        .package(url: "https://github.com/apple/swift-certificates.git", exact: "1.23.1"),
+        .package(url: "https://github.com/jedisct1/swift-sodium.git", exact: "0.12.0"),
     ],
     targets: [
         .target(
@@ -40,6 +41,10 @@ let package = Package(
             dependencies: [
                 "_OryGeneratedAPI",
                 .product(name: "Sodium", package: "swift-sodium"),
+            ],
+            resources: [
+                .copy("PrivacyInfo.xcprivacy"),
+                .process("Resources/Localizable.xcstrings"),
             ]
         ),
         .target(

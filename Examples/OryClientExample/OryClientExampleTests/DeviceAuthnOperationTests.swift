@@ -41,7 +41,7 @@ struct DeviceAuthnOperationTests {
         var changedSession: OrySession?
         let client = OryClientStub(
             deviceEnrollmentResult: .success(.enrolled(.pin)),
-            resetDevicePINResult: .failure(.deviceAuthenticationOperationInProgress)
+            resetDevicePINResult: .failure(.deviceAuthentication(.operationInProgress))
         )
         let viewModel = DeviceAuthnViewModel(
             client: client, session: Self.session, onSessionChanged: { changedSession = $0 }
@@ -50,7 +50,7 @@ struct DeviceAuthnOperationTests {
 
         await viewModel.resetPIN("1357")
 
-        #expect(viewModel.status == .failure(OryClientError.deviceAuthenticationOperationInProgress.localizedDescription))
+        #expect(viewModel.status == .failure(OryClientError.deviceAuthentication(.operationInProgress).localizedDescription))
         #expect(viewModel.isEnrolled)
         #expect(viewModel.isPINEnrolled)
         #expect(viewModel.assuranceLevel == .aal1)
@@ -58,22 +58,78 @@ struct DeviceAuthnOperationTests {
         #expect(!viewModel.isBusy)
     }
 
+    @Test("A step-up that forgot the key shows this device as not set up")
+    func stepUpThatForgotTheKeyUpdatesEnrollment() async {
+        let failure = OryClientError.deviceAuthentication(.keyNotRegistered)
+        let client = OryClientStub(
+            deviceEnrollmentResult: .success(.enrolled(.none)),
+            authenticateWithDeviceResult: .failure(failure)
+        )
+        let viewModel = DeviceAuthnViewModel(client: client, session: Self.session, onSessionChanged: { _ in })
+        await viewModel.load()
+        #expect(viewModel.isEnrolled)
+        await client.setDeviceEnrollmentResult(.success(.notEnrolled))
+
+        await viewModel.stepUp()
+
+        #expect(!viewModel.isEnrolled)
+        #expect(viewModel.status == .failure(failure.localizedDescription))
+    }
+
+    @Test("A failed step-up after setting up shows whether this device still has the key", arguments: [
+        (OryDeviceEnrollmentState.enrolled(.none), "This device is set up. Verify with it to finish."),
+        (.notEnrolled, "This device could not be set up."),
+    ])
+    func failedStepUpAfterEnrollment(enrollment: OryDeviceEnrollmentState, message: String) async {
+        let underlying = OryClientError.deviceAuthentication(.reenrollmentRequired)
+        let client = OryClientStub(
+            deviceEnrollmentResult: .success(enrollment),
+            enrollDeviceResult: .failure(.deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying: underlying)))
+        )
+        let viewModel = DeviceAuthnViewModel(client: client, session: Self.session, onSessionChanged: { _ in })
+
+        await viewModel.enroll()
+
+        #expect(viewModel.isEnrolled == (enrollment != .notEnrolled))
+        #expect(viewModel.status == .failure("\(message) \(underlying.localizedDescription)"))
+    }
+
+    @Test("A key that cannot verify the account makes room for the other second factors", arguments: [
+        OryDeviceAuthenticationError.keyNotRegistered, .enrolledForAnotherAccount,
+    ])
+    func unusableKeyOffersOtherFactors(reason: OryDeviceAuthenticationError) async {
+        // Given a key that stays on this device, because it belongs to another account
+        let client = OryClientStub(
+            deviceEnrollmentResult: .success(.enrolled(.none)),
+            authenticateWithDeviceResult: .failure(.deviceAuthentication(reason))
+        )
+        let viewModel = SecondFactorViewModel(client: client, onVerified: { _ in }, onCancel: {})
+        await viewModel.load()
+        #expect(viewModel.secondFactorLogin == nil)
+
+        // When
+        await viewModel.verify()
+
+        // Then
+        #expect(viewModel.secondFactorLogin != nil)
+    }
+
     @Test("Device operation conflicts leave PIN attempts available and allow a later sign-in")
     func operationConflictDoesNotConsumePINAttempts() async {
         var signedIn: OrySession?
-        let client = OryClientStub(loginWithDeviceResult: .failure(.deviceAuthenticationOperationInProgress))
+        let client = OryClientStub(loginWithDeviceResult: .failure(.deviceAuthentication(.operationInProgress)))
         let viewModel = PINLoginViewModel(client: client, onSignedIn: { signedIn = $0 })
 
         for _ in 0..<3 {
             await viewModel.login(pin: "1357")
         }
 
-        #expect(viewModel.errorMessage == OryClientError.deviceAuthenticationOperationInProgress.localizedDescription)
+        #expect(viewModel.errorMessage == OryClientError.deviceAuthentication(.operationInProgress).localizedDescription)
         #expect(!viewModel.isLikelyLocked)
         #expect(!viewModel.isBusy)
         #expect(signedIn == nil)
 
-        await client.setLoginWithDeviceResult(.failure(.deviceAuthenticationInvalidPIN))
+        await client.setLoginWithDeviceResult(.failure(.deviceAuthentication(.invalidPIN)))
         await viewModel.login(pin: "2468")
         await viewModel.login(pin: "2468")
         #expect(!viewModel.isLikelyLocked)

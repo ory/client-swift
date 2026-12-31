@@ -16,7 +16,7 @@ public struct Token: Sendable, Codable, Hashable {
 
     /** audiences lists the recipients the token names (the \"aud\" claim). Empty when the token names none, in which case verification accepts it only for callers that state no audience expectation. */
     public var audiences: [String]?
-    /** claims is the decoded token payload. For JWT, this contains the standard claims (iss, sub, aud, exp, iat, jti) plus custom claims. For macaroons, this lists the caveats. The shape is backend-dependent and should be treated as opaque diagnostic data. */
+    /** claims contains the custom claims of the request and the metadata of the parent key, as one JSON object. If a name is in both, the object has the value from the metadata.  This object is not the payload of the token. In the token, the metadata is in the `meta` claim. The object does not have the claims that the service sets, such as `exp` and `aud`. Read `expire_time`, `scopes`, and `audiences` for these values. */
     public var claims: JSONValue?
     public var expireTime: Date?
     public var scopes: [String]?

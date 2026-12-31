@@ -3,7 +3,7 @@ import Foundation
 /// Enrolling this device as an authenticator, and querying what is enrolled.
 ///
 /// `OryClient` rejects overlapping device operations sharing a key-store scope with
-/// ``OryClientError/deviceAuthenticationOperationInProgress``. Offer a retry after the
+/// ``OryDeviceAuthenticationError/operationInProgress``. Offer a retry after the
 /// active operation finishes; the rejected call has no side effects.
 /// Enrollment queries remain read-only snapshots and can run during an active operation.
 public protocol OryDeviceEnrollment: Sendable {
@@ -86,6 +86,12 @@ public protocol OryDeviceEnrollment: Sendable {
     /// identifier is stored for you. A device holds one key per install: enrolling again
     /// replaces the previous key locally.
     ///
+    /// In the same call the new key raises the session to AAL2, and the upgraded session token
+    /// replaces the stored one, so the app does not call
+    /// ``OryDeviceStepUp/authenticateWithDevice(pin:)`` afterwards. A session that already has
+    /// AAL2 is returned as it is. With ``OryDeviceProtection/biometrics`` the user confirms
+    /// biometrics once, during enrollment; that confirmation also covers the step-up.
+    ///
     /// `protection` decides what the device can do afterwards:
     ///
     /// - ``OryDeviceProtection/none``: a second factor only. The user steps up to AAL2 with
@@ -105,12 +111,25 @@ public protocol OryDeviceEnrollment: Sendable {
     ///
     /// ```swift
     /// let methods = client.availableDeviceAuthenticationMethods
-    /// if methods.contains(.biometric) {
-    ///     try await client.enrollDevice(name: UIDevice.current.name, protection: .biometrics)
-    /// } else if methods.contains(.pin) {
-    ///     try await client.enrollDevice(name: UIDevice.current.name, protection: .pin(chosenPIN))
+    /// do {
+    ///     if methods.contains(.biometric) {
+    ///         let session = try await client.enrollDevice(name: UIDevice.current.name, protection: .biometrics)
+    ///     } else if methods.contains(.pin) {
+    ///         let session = try await client.enrollDevice(name: UIDevice.current.name, protection: .pin(chosenPIN))
+    ///     }
+    /// } catch OryClientError.deviceAuthentication(.stepUpAfterEnrollmentFailed) {
+    ///     if case .enrolled = try await client.deviceEnrollment() {
+    ///         // The device is set up. Offer "Verify with this device", which calls authenticateWithDevice(pin:).
+    ///     } else {
+    ///         // The step-up forgot a key that cannot be used. Offer to enroll again.
+    ///     }
     /// }
     /// ```
+    ///
+    /// The key belongs to the signed-in account. When this device already holds a key for
+    /// another account, enrollment fails with
+    /// ``OryDeviceAuthenticationError/enrolledForAnotherAccount`` before anything changes;
+    /// call ``OryDeviceManagement/forgetDevice()`` first to move device sign-in to this account.
     ///
     /// - Important: Passwordless biometric sign-in as a **first factor on iOS** requires the
     ///   project's `ios_biometric_first_factor` setting, because App Attest cannot prove
@@ -124,21 +143,22 @@ public protocol OryDeviceEnrollment: Sendable {
     ///     example "My iPhone".
     ///   - protection: How the key verifies the person holding the device. Defaults to
     ///     ``OryDeviceProtection/none``.
-    /// The key belongs to the signed-in account. When this device already holds a key for
-    /// another account, enrollment fails with
-    /// ``OryClientError/deviceAuthenticationEnrolledForAnotherAccount`` before anything changes;
-    /// call ``OryDeviceManagement/forgetDevice()`` first to move device sign-in to this account.
-    ///
-    /// - Throws: ``OryClientError/deviceAuthenticationUnavailable`` on the Simulator or an
-    ///   unsupported device, ``OryClientError/deviceAuthenticationBiometricsUnavailable`` when
+    /// - Throws: ``OryDeviceAuthenticationError/unavailable`` on the Simulator or an
+    ///   unsupported device, ``OryDeviceAuthenticationError/biometricsUnavailable`` when
     ///   `protection` is ``OryDeviceProtection/biometrics`` and biometrics cannot be used,
-    ///   ``OryClientError/deviceAuthenticationCancelled`` if the user declines the biometric
+    ///   ``OryDeviceAuthenticationError/cancelled`` if the user declines the biometric
     ///   prompt, ``OryClientError/pinPolicyViolation(_:)`` if the PIN breaks the client's
     ///   ``OryPINPolicy``, ``OryClientError/notAuthenticated`` if no user is signed in,
-    ///   ``OryClientError/deviceAuthenticationNotEnabled`` if the project does not offer device
+    ///   ``OryDeviceAuthenticationError/notEnabled`` if the project does not offer device
     ///   authentication, or another ``OryClientError`` on attestation, network, or storage
-    ///   failure.
-    func enrollDevice(name: String, protection: OryDeviceProtection) async throws
+    ///   failure — in all these cases the device is not enrolled. Once the key is enrolled, a
+    ///   failing step-up throws ``OryDeviceAuthenticationError/stepUpAfterEnrollmentFailed(underlying:)``
+    ///   and the key stays, unless the step-up found that it cannot be used and forgot it;
+    ///   ``OryDeviceEnrollment/deviceEnrollment()`` tells which. A cancelled task throws
+    ///   `CancellationError`; when the key was already enrolled,
+    ///   ``OryDeviceEnrollment/deviceEnrollment()`` reports it, so retry only the step-up.
+    /// - Returns: The session at AAL2.
+    func enrollDevice(name: String, protection: OryDeviceProtection) async throws -> OryAuthenticatedSession
 }
 
 extension OryDeviceEnrollment {
@@ -155,7 +175,7 @@ extension OryDeviceEnrollment {
     /// Enrolls this device as a second factor, with ``OryDeviceProtection/none``.
     ///
     /// See ``enrollDevice(name:protection:)``.
-    public func enrollDevice(name: String) async throws {
+    public func enrollDevice(name: String) async throws -> OryAuthenticatedSession {
         try await enrollDevice(name: name, protection: .none)
     }
 }

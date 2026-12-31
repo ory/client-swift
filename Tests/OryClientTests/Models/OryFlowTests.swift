@@ -66,4 +66,51 @@ struct OryFlowTests {
         #expect(body.fields["traits.email"] == "new@x.com")
         #expect(body.fields["password"] == "  hunter2  ")
     }
+
+    @Test(
+        "sends the code empty when the resend button is pressed",
+        arguments: [
+            (OryFlowKind.login, OryInputField(name: .resend, kind: .submit, value: "code", group: .code)),
+            (.registration, OryInputField(name: .resend, kind: .submit, value: "code", group: .code)),
+            (.recovery, OryInputField(name: .email, kind: .submit, value: "user@example.com", group: .code)),
+            (.verification, OryInputField(name: .email, kind: .submit, value: "user@example.com", group: .code)),
+        ]
+    )
+    func resendSendsEmptyCode(kind: OryFlowKind, resend: OryInputField) throws {
+        // Given a code step whose code field the server prefilled, as after an emailed link was opened
+        let flow = codeStep(kind: kind, resend: resend)
+        let values = flow.makeValues()
+
+        // When the resend button is pressed with those values
+        let body = flow.makeBody(values: values, pressing: try #require(flow.resendCodeAction))
+
+        // Then the code is sent empty, so the server sends a new one
+        #expect(body.fields["code"] == "")
+        #expect(body.fields[resend.name.rawValue] == resend.value)
+    }
+
+    @Test("keeps the code when the code submit button is pressed")
+    func codeSubmitKeepsCode() {
+        // Given a code step whose code field holds a code
+        let resend = OryInputField(name: .resend, kind: .submit, value: "code", group: .code)
+        let flow = codeStep(kind: .login, resend: resend)
+        let submit = OryInputField(name: .method, kind: .submit, value: "code", group: .code)
+
+        // When the code submit button is pressed
+        let body = flow.makeBody(values: flow.makeValues(), pressing: submit)
+
+        // Then the code is sent
+        #expect(body.fields["code"] == "123456")
+    }
+
+    private func codeStep(kind: OryFlowKind, resend: OryInputField) -> OryFlow {
+        let code = OryInputField(name: .code, kind: .text, value: "123456", group: .code)
+        let submit = OryInputField(name: .method, kind: .submit, value: "code", group: .code)
+        return OryFlow(
+            id: "f",
+            kind: kind,
+            nodes: [OryNode(id: "code", group: .code, content: .input(code))],
+            actions: [submit, resend]
+        )
+    }
 }

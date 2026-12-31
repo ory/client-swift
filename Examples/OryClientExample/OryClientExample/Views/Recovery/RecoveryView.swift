@@ -24,9 +24,17 @@ struct RecoveryView: View {
                 ) { action in
                     Task { await viewModel.submit(pressing: action) }
                 }
+                // Ory offers no way back from the address choice, so the app starts over.
+                .safeAreaInset(edge: .bottom) {
+                    if !flow.recoveryAddressActions.isEmpty {
+                        Button("Use a different address") { Task { await viewModel.start() } }
+                            .disabled(viewModel.isSubmitting)
+                            .padding()
+                    }
+                }
 
             case let .settings(settings):
-                SettingsView(viewModel: settings)
+                SettingsView(viewModel: settings, preferredMethod: .password)
 
             case .recovered:
                 ContentUnavailableView {

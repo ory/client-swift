@@ -3,9 +3,10 @@ import Foundation
 /// A request the client is about to send, exposed to a ``OryRequestInterceptor``. An
 /// interceptor can change the headers; the method, URL, and body are read-only.
 ///
-/// ``headers`` already contains `Accept`, `Content-Type` for a request with a body, and
+/// ``headers`` already contains `Accept`, `Content-Type` for a request with a body,
 /// `Ory-Client`, which tells Ory the client package, its version, and the OS — for example
-/// `ory-client-swift/0.1.0 (iOS 18.2.0)`. It carries no user or device identifiers.
+/// `ory-client-swift/0.1.0 (iOS 18.2.0)` — and, unless the app turns it off,
+/// `Ory-Client-Installation-Id` with ``OryInstallationID/current()``.
 ///
 /// The session-token header is applied by the client *after* every interceptor runs, so
 /// an interceptor cannot read or overwrite it here.

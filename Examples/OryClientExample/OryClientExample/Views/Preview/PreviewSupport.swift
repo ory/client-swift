@@ -69,7 +69,18 @@ struct PreviewOryClient: OryClientProtocol {
     var enrolledDevicesList: [OryEnrolledDevice] = []
     /// When set, ``resetDevicePIN(newPin:)`` throws it; when `nil`, the reset succeeds. Defaults
     /// to a benign "cancelled" so previews that do not exercise recovery stay in a neutral state.
-    var resetDevicePINError: OryClientError? = .deviceAuthenticationCancelled
+    var resetDevicePINError: OryClientError? = .deviceAuthentication(.cancelled)
+
+    /// The single value ``authenticationState`` sends.
+    var storedAuthenticationState: OryAuthenticationState = .signedIn(OrySignedInState())
+
+    var authenticationState: AsyncStream<OryAuthenticationState> {
+        AsyncStream { $0.yield(storedAuthenticationState) }
+    }
+
+    var currentAuthenticationState: OryAuthenticationState {
+        get async { storedAuthenticationState }
+    }
 
     func currentSession() async throws -> OrySession { try currentSessionResult.get() }
     func logout() async throws {}
@@ -115,7 +126,9 @@ struct PreviewOryClient: OryClientProtocol {
 
     func deviceEnrollment() async throws -> OryDeviceEnrollmentState { deviceEnrollmentState }
 
-    func enrollDevice(name: String, protection: OryDeviceProtection) async throws {}
+    func enrollDevice(name: String, protection: OryDeviceProtection) async throws -> OryAuthenticatedSession {
+        throw OryClientError.deviceAuthentication(.cancelled)
+    }
     func removeDevice() async throws {}
     func removeDevice(_ device: OryEnrolledDevice) async throws {}
     func enrolledDevices() async throws -> [OryEnrolledDevice] { enrolledDevicesList }
@@ -123,8 +136,8 @@ struct PreviewOryClient: OryClientProtocol {
 
     // Sign-in / step-up are never really performed in a preview: a benign "cancelled" leaves
     // the view in its neutral state (no error banner).
-    func authenticateWithDevice(pin: String?) async throws -> OryAuthenticatedSession { throw OryClientError.deviceAuthenticationCancelled }
-    func loginWithDevice(pin: String?) async throws -> OryAuthenticatedSession { throw OryClientError.deviceAuthenticationCancelled }
+    func authenticateWithDevice(pin: String?) async throws -> OryAuthenticatedSession { throw OryClientError.deviceAuthentication(.cancelled) }
+    func loginWithDevice(pin: String?) async throws -> OryAuthenticatedSession { throw OryClientError.deviceAuthentication(.cancelled) }
     func resetDevicePIN(newPin: String) async throws { if let resetDevicePINError { throw resetDevicePINError } }
 }
 #endif

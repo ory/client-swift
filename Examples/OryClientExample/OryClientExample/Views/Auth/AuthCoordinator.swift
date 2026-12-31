@@ -8,7 +8,9 @@ nonisolated enum AuthPage: Hashable, Sendable {
     case biometricLogin
     case register
     case recovery
-    case verification(OryVerificationHandle)
+    /// `signedIn` is `true` when registration already signed the user in, so the app opens
+    /// after the verification instead of the sign-in screen.
+    case verification(OryVerificationHandle, signedIn: Bool)
     case accountCreated
 }
 
@@ -23,16 +25,16 @@ final class AuthCoordinator: CoordinatorProtocol {
     let client: OryClientProtocol
 
     private let onAuthenticated: (OrySession) -> Void
-    private let onRecovered: () -> Void
+    private let onSessionStored: () -> Void
 
     init(
         client: OryClientProtocol,
         onAuthenticated: @escaping (OrySession) -> Void,
-        onRecovered: @escaping () -> Void
+        onSessionStored: @escaping () -> Void
     ) {
         self.client = client
         self.onAuthenticated = onAuthenticated
-        self.onRecovered = onRecovered
+        self.onSessionStored = onSessionStored
     }
 
     // MARK: - Routing
@@ -70,14 +72,15 @@ final class AuthCoordinator: CoordinatorProtocol {
         onAuthenticated(session)
     }
 
-    /// Recovery stores a token without returning a session. Let the root re-evaluate
-    /// that session, including any second-factor requirement, once settings is complete.
-    func didRecover() {
-        onRecovered()
+    /// Recovery, and a registration that signs in before verification, store a token without
+    /// a session the app shows. Let the root re-evaluate that session, including any
+    /// second-factor requirement.
+    func didStoreSession() {
+        onSessionStored()
     }
 
-    func showVerification(_ handle: OryVerificationHandle) {
-        push(.verification(handle))
+    func showVerification(_ handle: OryVerificationHandle, signedIn: Bool = false) {
+        push(.verification(handle, signedIn: signedIn))
     }
 
     func showAccountCreated() {

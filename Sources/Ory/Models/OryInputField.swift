@@ -4,6 +4,10 @@ import Foundation
 ///
 /// Bind your UI control to ``name`` and send the user's entry back under that name in
 /// `submit…(values:)`.
+///
+/// Printing, interpolating or `dump`-ing a field leaves out ``value``, which can be a prefilled
+/// address or one-time code. This is a guard against logging it by mistake; the property still
+/// returns it.
 public struct OryInputField: Sendable, Hashable {
 
     /// The kind of control to render, named after the HTML input type Ory sends.
@@ -106,6 +110,30 @@ public struct OryInputField: Sendable, Hashable {
         public static let usernameWebAuthn = Autocomplete(rawValue: "username webauthn")
     }
 
+    /// The characters a field expects, which decide the keyboard to show.
+    ///
+    /// A wrapper around the HTML `inputmode` value rather than an enum, because Ory adds values
+    /// over time. Compare against the constants, and keep a `default:` arm in a `switch`.
+    public struct InputMode: RawRepresentable, Sendable, Hashable, CustomStringConvertible {
+
+        /// The input mode as Ory sends it, for example `numeric`.
+        public let rawValue: String
+
+        /// Creates an input mode from the value Ory sends.
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        /// The same text as ``rawValue``.
+        public var description: String { rawValue }
+
+        /// Only digits. Show a number pad.
+        public static let numeric = InputMode(rawValue: "numeric")
+
+        /// Letters and digits. Show a keyboard with letters, for example `.asciiCapable`.
+        public static let text = InputMode(rawValue: "text")
+    }
+
     /// A selectable option for choice inputs.
     public struct Option: Sendable, Hashable {
         public let value: String
@@ -120,11 +148,11 @@ public struct OryInputField: Sendable, Hashable {
 
     /// The label to show with the control, if the server provided one.
     ///
-    /// Show ``OryUIMessage/text``, or match ``OryUIMessage/id`` and fill in
-    /// ``OryUIMessage/context`` to show your own translation:
+    /// Show ``OryUIMessage/localizedText``, or match ``OryUIMessage/id`` and fill in
+    /// ``OryUIMessage/context`` to show your own wording:
     ///
     /// ```swift
-    /// TextField(field.label?.text ?? "", text: $value)
+    /// TextField(field.label?.localizedText ?? "", text: $value)
     /// ```
     public let label: OryUIMessage?
 
@@ -150,6 +178,24 @@ public struct OryInputField: Sendable, Hashable {
     /// method at a time. See ``OryFlow/availableMethods``.
     public let group: OryNodeGroup
 
+    /// How many characters the field takes, or `nil` if Ory does not say.
+    ///
+    /// For a one-time code this is the length of the code, so a screen can draw one box per
+    /// character. For any other field it is the most characters the user may enter.
+    public let maxLength: Int?
+
+    /// Which characters the field expects, or `nil` if Ory does not say.
+    ///
+    /// Ory sends it with a one-time code. Show a number pad for ``InputMode/numeric`` and for
+    /// `nil`, and a keyboard with letters for every other value, because letters cannot be typed
+    /// on a number pad:
+    ///
+    /// ```swift
+    /// TextField("", text: $code)
+    ///     .keyboardType((field.inputMode ?? .numeric) == .numeric ? .numberPad : .asciiCapable)
+    /// ```
+    public let inputMode: InputMode?
+
     /// Creates an input field. Provided for tests and previews.
     public init(
         name: OryFieldName,
@@ -160,7 +206,9 @@ public struct OryInputField: Sendable, Hashable {
         isDisabled: Bool = false,
         autocomplete: Autocomplete? = nil,
         options: [Option] = [],
-        group: OryNodeGroup = .default
+        group: OryNodeGroup = .default,
+        maxLength: Int? = nil,
+        inputMode: InputMode? = nil
     ) {
         self.name = name
         self.kind = kind
@@ -171,13 +219,51 @@ public struct OryInputField: Sendable, Hashable {
         self.autocomplete = autocomplete
         self.options = options
         self.group = group
+        self.maxLength = maxLength
+        self.inputMode = inputMode
     }
 
     /// Whether this field holds an email address or account identifier, whose value the
-    /// client trims of surrounding whitespace before submitting. A login `identifier` is a
-    /// plain text input on the wire, so it is matched by name; schema email traits are matched
-    /// by their `email` kind.
+    /// client trims of surrounding whitespace before submitting. A login `identifier` and the
+    /// recovery address fields are matched by name, because they arrive as plain text or as a
+    /// phone number; schema email traits are matched by their `email` kind.
     var isEmailLike: Bool {
-        kind == .email || name == .identifier
+        kind == .email || name == .identifier || name == .recoveryAddress || name == .recoveryConfirmAddress
+    }
+}
+
+extension OryInputField: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// A description of the field without its ``value``.
+    public var description: String {
+        "OryInputField(name: \(name), kind: \(kind), label: \(String(describing: label)), "
+            + "isRequired: \(isRequired), isDisabled: \(isDisabled), "
+            + "autocomplete: \(String(describing: autocomplete)), options: \(options), group: \(group), "
+            + "maxLength: \(String(describing: maxLength)), inputMode: \(String(describing: inputMode)))"
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror without ``value``, so `dump` and `po` do not show it.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "name": name,
+                "kind": kind,
+                "label": label as Any,
+                "isRequired": isRequired,
+                "isDisabled": isDisabled,
+                "autocomplete": autocomplete as Any,
+                "options": options,
+                "group": group,
+                "maxLength": maxLength as Any,
+                "inputMode": inputMode as Any,
+            ],
+            displayStyle: .struct
+        )
     }
 }

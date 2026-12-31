@@ -78,7 +78,7 @@ actor FakeBiometricAuthenticator: OryBiometricAuthenticator {
     /// - Parameters:
     ///   - prompt: How the enrollment prompt and every evaluation prompt resolve.
     ///   - evaluate: How evaluation resolves once its prompt succeeded, for example
-    ///     ``OryClientError/deviceAuthenticationBiometricsChanged``.
+    ///     ``OryDeviceAuthenticationError/biometricsChanged``.
     init(
         isAvailable: Bool = true,
         biometryType: OryBiometryType = .faceID,

@@ -2,11 +2,14 @@ import Foundation
 import Observation
 import Ory
 
-/// Drives the account-recovery flow (recover access by email).
+/// Drives the account-recovery flow (recover access with a code).
 ///
 /// Recovery is a server-driven, multi-step flow, so this view model mirrors the login and
 /// verification ones: it renders whatever fields ``OryClient`` returns and submits them
-/// back, re-rendering on each `.pending` step (enter your email, then the emailed code).
+/// back, re-rendering on each `.pending` step. The project decides the steps: enter an address,
+/// choose one of the account's masked addresses, enter it in full, then enter the code; or only
+/// the email address and the code. Ory leaves out the steps it does not need, so nothing here
+/// depends on their order.
 ///
 /// On success ``OryClient`` has already stored the privileged session token for you, and
 /// ``OryRecoveryResult/settings`` points to the settings flow where the user sets a new
@@ -39,8 +42,12 @@ final class RecoveryViewModel {
     func start() async {
         state = .loading
         submitError = nil
+        values = OryFormValues()
         do {
-            apply(try await client.createRecoveryFlow())
+            let flow = try await client.createRecoveryFlow()
+            // OryClient cannot show a captcha, so a captcha-protected flow can never be submitted here.
+            guard !flow.requiresCaptcha else { throw OryClientError.captchaRequired }
+            apply(flow)
         } catch {
             state = .failed(error.localizedDescription)
         }
@@ -52,9 +59,7 @@ final class RecoveryViewModel {
         submitError = nil
         defer { isSubmitting = false }
         do {
-            // "Resend code" asks for a new code, so it is sent without the code the user typed.
-            let submitted = action == flow.resendCodeAction ? flow.makeValues() : values
-            switch try await client.submitRecoveryFlow(flow, values: submitted, pressing: action) {
+            switch try await client.submitRecoveryFlow(flow, values: values, pressing: action) {
             case let .success(result):
                 if let settings = result.settings {
                     state = .settings(SettingsViewModel(
@@ -72,23 +77,28 @@ final class RecoveryViewModel {
                 submitError = "This step isn't supported in this version of the app."
             }
         } catch OryClientError.flowExpired(let replacementFlowID) {
-            // The user took too long. Continue with the flow the server prepared — it explains
-            // what happened — or start a new one when it named none.
-            await restart(replacementFlowID: replacementFlowID)
+            await continueExpiredFlow(replacementFlowID: replacementFlowID)
         } catch {
             submitError = error.localizedDescription
         }
     }
 
-    private func restart(replacementFlowID: String?) async {
+    /// The user took too long. The client returns the flow to continue with: the replacement the
+    /// server prepared, or a new one. The entries the user typed stay.
+    private func continueExpiredFlow(replacementFlowID: String?) async {
         do {
-            if let replacementFlowID {
-                apply(try await client.getRecoveryFlow(id: replacementFlowID))
-            } else {
-                await start()
+            let flow = try await client.continueExpiredRecoveryFlow(replacementFlowID: replacementFlowID)
+            guard !flow.requiresCaptcha else {
+                state = .failed(OryClientError.captchaRequired.localizedDescription)
+                return
+            }
+            apply(flow)
+            // The server's replacement says what happened; a new flow does not.
+            if flow.id != replacementFlowID {
+                submitError = OryClientError.flowExpired(replacementFlowID: nil).localizedDescription
             }
         } catch {
-            await start()
+            submitError = error.localizedDescription
         }
     }
 
@@ -98,7 +108,7 @@ final class RecoveryViewModel {
     }
 
     private func apply(_ flow: OryFlow) {
-        values = flow.makeValues()
+        values = flow.makeValues(keeping: values)
         submitError = nil
         state = .form(flow)
     }

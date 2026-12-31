@@ -13,7 +13,7 @@ stay yours.
 ## Requirements
 
 - iOS 14.0+ (or macOS 14.0+)
-- Swift 6.0 / Xcode 16+
+- Xcode 26+ (Swift 6.2)
 - An Ory project
 
 For the SwiftUI example and its device-authentication setup, start with
@@ -30,24 +30,30 @@ OryClient completes these methods, and each is covered by end-to-end tests again
 | Profile traits | Registration (including two-step registration) and settings |
 | Identifier-first sign-in | Sign-in that asks for the identifier first |
 | Authenticator app (TOTP) | Linking and unlinking in settings, second factor at sign-in |
+| Backup codes | Creating, confirming, and showing them in settings, second factor at sign-in |
 | Device authentication | Passwordless sign-in and second factor with a PIN or Face ID / Touch ID, device management |
 
 It does not complete social sign-in (OpenID Connect), SAML, passkeys, security keys (WebAuthn),
-backup codes, captchas, or magic links. When your project enables one of them, its fields and
-buttons still arrive in flows, so hide them (see [Signing in](#signing-in)). Submitting social
-sign-in throws `OryClientError.browserLocationChangeRequired`.
+captchas, or magic links. When your project enables one of them, its fields and buttons still
+arrive in flows, so hide them (see [Signing in](#signing-in)). Submitting social sign-in throws
+`OryClientError.browserLocationChangeRequired`.
+
+A project that protects sign-in, registration, recovery or verification with a captcha cannot be
+used natively: Ory rejects every submit without a solved challenge, and OryClient cannot show
+one. `flow.requiresCaptcha` reports it before the user fills in the form, and a submit throws
+`OryClientError.captchaRequired`.
 
 ## Installation
 
 Add the package in Xcode (*File ▸ Add Package Dependencies…*) or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/ory/client-swift.git", .upToNextMinor(from: "0.3.0"))
+.package(url: "https://github.com/ory/client-swift.git", .upToNextMinor(from: "0.4.0"))
 ```
 
-Until 1.0, a minor release may contain breaking changes, so pin to the minor version:
-`from: "0.3.0"` would also resolve `0.4.0`. In Xcode, set the dependency rule to
-**Up to Next Minor Version**.
+Use `.upToNextMinor(from:)`, or **Up to Next Minor Version** in Xcode. Xcode suggests
+**Up to Next Major Version**, which would also take releases that can break your build. See
+[Compatibility and stability](#compatibility-and-stability).
 
 Then add the `Ory` product to your target's dependencies. The module is `Ory`; the client type
 is `OryClient`.
@@ -69,6 +75,10 @@ let ory = OryClient(configuration: OryClientConfiguration(
     projectURL: URL(string: "https://your-slug.projects.oryapis.com")!
 ))
 ```
+
+The project URL must use `https`. `http` works only for a server on the same machine (`localhost`,
+`127.0.0.1` or `[::1]`); with any other URL every request throws `OryClientError.unexpectedResponse`
+and nothing is sent.
 
 By default the session token is stored in the Keychain, so the user stays signed in across
 launches. Pass your own `OrySessionStorage` if you need different behavior.
@@ -102,6 +112,12 @@ case .pending(let next):
 }
 ```
 
+A wrong identifier or password does not throw. The submit returns `.pending` with message
+`OryUIMessage.ID.invalidCredentials` (4000006) in `next.messages`, so the user can correct the
+form. Compare message ids with the named constants on `OryUIMessage.ID`, or with a number for an
+id that has no constant: `message.id == 4_000_003`. When the project asks for the identifier on a
+step of its own, an unknown identifier gets message 4000037 on that field instead.
+
 When the project signs in verified addresses only, a correct password for an unverified address
 throws `OryClientError.addressVerificationRequired` with the verification flow the server already
 started. Open it with `getVerificationFlow(id:)`, then let the user sign in again.
@@ -116,7 +132,7 @@ Hide the methods OryClient does not complete. Device authentication has its own 
 as `loginWithDevice(pin:)`, so its fields do not belong in the form either:
 
 ```swift
-let hidden: Set<OryNodeGroup> = [.oidc, .saml, .passkey, .webauthn, .lookupSecret, .captcha, .link, .deviceAuthn]
+let hidden: Set<OryNodeGroup> = [.oidc, .saml, .passkey, .webauthn, .captcha, .link, .deviceAuthn]
 let methods = flow.availableMethods.filter { !hidden.contains($0) }
 let chosenMethod = methods.first   // or the one picked in your method picker
 let isShown = { (group: OryNodeGroup) in
@@ -127,7 +143,10 @@ let buttons = flow.actions.filter { isShown($0.group) }
 ```
 
 `createRegistrationFlow()` / `submitRegistrationFlow(_:values:pressing:)` work the same way, as
-do the verification flow methods.
+do the verification flow methods. After a registration, `result.verification` is set only when the
+project runs the `show_verification_ui` hook, which a new Ory Network project does not: let the
+user verify the address in a flow from `createVerificationFlow()`, which sends a new code when they
+submit the address.
 
 Reading and ending the session:
 
@@ -135,6 +154,62 @@ Reading and ending the session:
 let session = try await ory.currentSession()   // throws .notAuthenticated when signed out
 try await ory.logout()                         // revokes server-side, then clears local state
 ```
+
+Observing whether a token is stored, for example to return to sign-in from any screen:
+
+```swift
+.task {
+    for await state in ory.authenticationState {
+        if state == .signedOut { route = .signIn }
+    }
+}
+```
+
+`.signedIn` means a token is stored, not that the journey is complete: recovery stores the token
+before the user sets a new password, and a sign-in can still need a verification. Its
+`OrySignedInState` names a second factor still pending and whether this device's PIN is locked, as
+far as the client has seen. After a sign-in, read it once:
+
+```swift
+if case let .signedIn(signedIn) = await ory.currentAuthenticationState,
+   signedIn.pendingStep == .secondFactor {
+    showSecondFactor()
+}
+```
+
+## Recovering an account
+
+Recovery sends a code to an address of the account. Ory decides the steps, so render each flow the
+submit returns, as for sign-in, and read the step from `flow.state`:
+
+1. `.recoveryAwaitingAddress`: the user enters an email address or phone number of the account.
+2. `.recoveryAwaitingAddressChoice`: the user picks where to send the code. Each address is a
+   button in `flow.recoveryAddressActions`, labelled with the masked address, for example
+   `al****@example.com`. Ory skips this step when the account has no other address.
+3. `.recoveryConfirmingAddress`: the user enters the picked address in full. Ory skips it when they
+   picked the address they entered.
+4. `.recoveryAwaitingCode`: the user enters the code. `flow.resendCodeAction` sends a new one.
+
+`flow.previousStepAction` goes back from steps 3 and 4. Ory does not say whether an address is
+right, so an unknown or mistyped address also reaches step 4, and no code arrives. Ory Network
+turns the choice of address on for new projects. A project without it asks for the email address
+(`.chooseMethod`), then for the code (`.sentEmail`).
+
+```swift
+switch try await ory.submitRecoveryFlow(flow, values: values, pressing: action) {
+case .success(let result):
+    // Signed in with a privileged session. Set a new password on the settings flow it names.
+    if let settings = result.settings {
+        let settingsFlow = try await ory.getSettingsFlow(id: settings.flowID)
+    }
+case .pending(let next):
+    render(next)
+@unknown default:
+    showUnsupportedStep()
+}
+```
+
+The project must enable the `use_continue_with_transitions` feature flag for recovery.
 
 ## Device authentication
 
@@ -168,8 +243,9 @@ call verifies the user, so the same two calls cover every protection:
 
 A biometric enrollment is bound to the faces or fingerprints enrolled on the device at that
 moment. When one is added or removed later, biometric sign-in throws
-`OryClientError.deviceAuthenticationBiometricsChanged`: sign the user in another way, call
-`forgetDevice()`, and offer biometric enrollment again.
+`OryClientError.deviceAuthentication(.biometricsChanged)` and forgets the key on this device, so
+`deviceEnrollment()` reports `.notEnrolled`: sign the user in another way and offer biometric
+enrollment again.
 
 The PIN never leaves the device and is never sent to Ory: it unlocks a secret sealed in the
 Secure Enclave, which produces a proof the server verifies. **The server is the only thing that
@@ -180,20 +256,31 @@ the old PIN.
 `OryClient` checks every new PIN against a PIN policy before `enrollDevice(name:protection:)`
 and `resetDevicePIN(newPin:)`, and throws `OryClientError.pinPolicyViolation` for a PIN that
 breaks it. The default policy, `OryPINPolicy.default`, accepts 4 to 32 characters and rejects a
-PIN that repeats one character (`1111`) or is a run of consecutive digits (`1234`, `9876`). Pass
-your own policy in `OryClientConfiguration(projectURL:pinPolicy:)`; it replaces the default, so
-call `OryPINPolicy.default` inside it to keep the default rules:
+PIN that repeats one character (`1111`) or is a run of consecutive digits (`1234`, `9876`). The
+client reads the digits of every script as `0` to `9`, so `٢٥٨٠` and `2580` are the same PIN on every
+keyboard and for every policy, and an empty PIN is always too short. Pass your own policy in
+`OryClientConfiguration(projectURL:pinPolicy:)`; it replaces the default, so call
+`OryPINPolicy.default` inside it to keep the default rules:
 
 ```swift
 let sixDigits = OryPINPolicy { pin in
     if let violation = OryPINPolicy.default.violation(for: pin) { return violation }
     guard pin.count >= 6 else { return .tooShort(minimumLength: 6) }
-    return pin.allSatisfy(\.isNumber) ? nil : .custom(message: String(localized: "Use digits only."))
+    guard pin.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+        return .custom(message: String(localized: "Use digits only."))
+    }
+    return nil
 }
 let ory = OryClient(configuration: OryClientConfiguration(projectURL: projectURL, pinPolicy: sixDigits))
 ```
 
 Call `policy.violation(for:)` while the user types to show the problem before calling `OryClient`.
+
+**Allow relaxed attestation for testing**
+(`selfservice.methods.deviceauthn.config.insecure_allow_relaxed_attestation`) must be off in
+production. While it is on, Ory also accepts keys without hardware protection, such as those of the
+Simulator. Ory Network forces it off on production projects; on a self-hosted server, turn it off
+yourself.
 
 ### Managing devices
 
@@ -209,10 +296,30 @@ try await ory.removeDevice(lostPhone)   // revoke another device
 try await ory.removeDevice()            // revoke this one
 ```
 
+When the list does not contain this device's key, for example because the user removed this
+device on another one, `enrolledDevices()` forgets the key, so read `deviceEnrollment()` after it.
+
+A step-up that Ory rejects because of the key throws one of these `.deviceAuthentication` errors.
+Offer another second factor, then call `enrolledDevices()`.
+
+- `.reenrollmentRequired`: Ory no longer accepts the key. The key is forgotten.
+- `.keyNotRegistered`: the signed-in account does not have the key. The key is forgotten only when
+  the device list of its own account confirms that; it stays while Ory does not show the
+  complete list, for example before the second factor.
+- `.enrolledForAnotherAccount`: the key belongs to another account and stays.
+
+When the list still contains the key, the key stays and Ory's `.server` error is thrown.
+
+Signed out, Ory answers every failed device sign-in the same way, so a removed PIN key fails like a
+wrong PIN; a password sign-in followed by `enrolledDevices()` clears it.
+
 ## Handling errors
 
 Everything throws `OryClientError`. Match the cases you can act on, and always keep a fallback —
-new cases are added as Ory grows new conditions:
+new cases are added as Ory grows new conditions. Device authentication errors are grouped under
+`OryClientError.deviceAuthentication`, for example `.deviceAuthentication(.cancelled)`. Each
+error's `localizedDescription` is a sentence you can show the user. When you cancel the task that
+awaits a call, the call throws `CancellationError` instead:
 
 ```swift
 do {
@@ -224,11 +331,12 @@ do {
     // Still signed in, but the session is too old for a privileged change. Ask again with
     // createLoginFlow(options: OryLoginFlowOptions(refresh: true)).
 } catch OryClientError.flowExpired(let replacementFlowID) {
-    // Flows are short-lived. Start over; `replacementFlowID` names the one Ory prepared.
+    // Flows are short-lived. Show the flow that continues this one:
+    // continueExpiredLoginFlow(replacementFlowID: replacementFlowID, options: options).
 } catch let OryClientError.server(status, id, messages) {
     // Anything else the server said. `id` is the stable discriminator, `messages` is
     // user-facing text you can show as-is.
-    show(messages.map(\.text))
+    show(messages.map(\.localizedText))
 } catch {
     showGenericError()
 }
@@ -236,7 +344,113 @@ do {
 
 Quick Help in Xcode documents every case, including which methods throw it.
 
+## Timeouts
+
+A request fails with `OryClientError.network` when no new data arrives for 60 seconds. Set another
+value with `requestTimeout`:
+
+```swift
+let config = OryClientConfiguration(projectURL: projectURL, requestTimeout: 45)
+```
+
+Keep it above 30 seconds. On Ory Network a submit waits for your project's web hooks until 30 seconds
+after the request started; a self-hosted server sets this limit with `serve.public.request_timeout`.
+With a shorter timeout the app reports a network error, although Ory may still create the account or
+the session. The timeout is not a limit for the whole call: to limit a whole call, cancel the task
+that awaits it.
+
+The client uses the proxy settings of the device.
+
+## Certificate pinning
+
+By default the client accepts every server the system trusts. With `pinnedPublicKeys` it also needs
+one of your public keys anywhere in the server's certificate chain:
+
+```swift
+let config = OryClientConfiguration(
+    projectURL: projectURL,
+    pinnedPublicKeys: [currentKeyPin, backupKeyPin]
+)
+```
+
+**Pin only when a security policy asks for it and you control the certificates**, usually on a
+self-hosted server. When no pin matches any more, nobody can sign in.
+[Apple](https://developer.apple.com/news/?id=g9ejcf8y) and
+[Android](https://developer.android.com/privacy-and-security/security-ssl) advise against pinning in
+most cases.
+
+**On Ory Network, also with a custom domain, we advise against it.** Ory renews the certificates and
+can change the certificate authority (CA). If your policy still asks for pins there, pin the root of
+the chain and the roots of other CAs that Ory may switch to, never the certificate of the server or
+an intermediate one. A root that Ory does not use is no backup, and Ory does not promise which CAs it
+uses, so a change can still stop every sign-in.
+
+- Always add the pin of a backup key that you can switch to.
+- The client reads the pins when you create it. To replace them without an update of your app, load
+  them from a server of your own first, and keep the last ones on the device.
+- The pins apply to `OryClient` only. A browser that your app opens does not check them.
+- With pins the project URL must use `https`, also for a server on your own machine, because `http`
+  has no key to check.
+
+This command prints the pin of the public key in a certificate:
+
+```sh
+openssl x509 -in certificate.pem -pubkey -noout | openssl pkey -pubin -outform der |
+  openssl dgst -sha256 -binary | openssl enc -base64
+```
+
+A server without a pinned key gets no request, and the call throws `OryClientError.network` with
+`OryCertificatePinningError`. An outdated pin causes it, but so does a company proxy that intercepts
+the connection:
+
+```swift
+} catch let OryClientError.network(underlying) where underlying is OryCertificatePinningError {
+    // Load new pins and create a new client, or ask the user to update the app.
+}
+```
+
+Before you release, try the app with a wrong pin and check that it throws this error.
+
+## Localization
+
+OryClient speaks your app's language. Error descriptions (`localizedDescription`), the default
+Face ID and Touch ID prompt messages, and every message Ory sends (`OryUIMessage.localizedText`:
+validation errors, hints, field labels) come translated into the 83 languages that Ory Elements
+ships. You do not need to translate them yourself.
+
+```swift
+errorLabel.text = flow.messages.first?.localizedText
+nameField.placeholder = field.label?.localizedText
+```
+
+The client uses the language your app runs in, never a device language your app does not support:
+an app localized only in English shows English on a German iPhone. Declare the languages your app
+supports, with a String Catalog, `.lproj` folders or `CFBundleLocalizations`, and the client follows
+them. When your app sets `CFBundleAllowMixedLocalizations` to `YES`, the client follows the device
+languages instead, as system frameworks do.
+
+`localizedText` fills in the message's context: dates in the app's locale, lists joined for the
+language, and field names such as "password" translated. For a message the client has no
+translation for, for example one added by a newer Ory version, it returns `text`, the English text
+as Ory sent it.
+
+To use your own wording for a message, match its `id` and build the text from its `context`:
+
+```swift
+if message.id == 4_000_003, case let .int(minimum)? = message.context["min_length"] {
+    errorLabel.text = String(localized: "Use at least \(minimum) characters.")
+} else {
+    errorLabel.text = message.localizedText
+}
+```
+
+To use your own Face ID or Touch ID prompt, pass `biometricSignInReason` and
+`biometricEnrollReason` to `OryClientConfiguration`.
+
 ## Testing
+
+`OryTestDoubles` is for test targets only. Do not link it to your app target: it keeps session tokens
+and keys in memory, without the protection of the Keychain and the Secure Enclave.
 
 Depend on `OryClientProtocol`, not the concrete client, and inject the shipped stub:
 
@@ -247,8 +461,12 @@ let stub = OryClientStub(currentSessionResult: .failure(.sessionExpired))
 let viewModel = ProfileViewModel(ory: stub)
 ```
 
+The stub's `authenticationState` sends only what a test sets with `authenticationState:` and
+`setAuthenticationState(_:)`; calls such as `logout()` do not change it.
+
 `OryTestDoubles` also ships in-memory replacements for the Keychain-backed storage, so
-tests never touch the real Keychain. On the iOS Simulator, `OrySimulator` provides relaxed
+tests never touch the real Keychain. `usingInsecurePINSealingForTests()` logs a fault when it is
+called outside a test, also in a release build. On the iOS Simulator, `OrySimulator` provides relaxed
 device attestation so device-authentication flows can be exercised without real hardware — it
 compiles to nothing in device builds. Its `usingLegacyDataTaskTransport()` configuration method
 runs requests through the transport the client uses on iOS 14, whose Simulator no longer runs on
@@ -282,9 +500,11 @@ ordinary sign-in, registration, and verification on the Simulator without relaxe
 1. Open [`OryClientExample.xcodeproj`](Examples/OryClientExample/OryClientExample.xcodeproj)
    in Xcode and select the `OryClientExample` scheme. The example app currently targets iOS 26.0+;
    use Xcode 26+ and a compatible Simulator runtime or device.
-2. Set `projectURL` in
-   [`AppConfiguration.swift`](Examples/OryClientExample/OryClientExample/AppConfiguration.swift)
-   to your Ory project's public API URL. The checked-in URL is a placeholder.
+2. Set the `ORY_PROJECT_URL` build setting of the `OryClientExample` target to your Ory
+   project's public API URL, or pass it on the command line:
+   `xcodebuild … ORY_PROJECT_URL=https://<your-slug>.projects.oryapis.com`. The checked-in URL
+   is a placeholder. The app reads it in
+   [`AppConfiguration.swift`](Examples/OryClientExample/OryClientExample/AppConfiguration.swift).
 3. To try device authentication, enable the `deviceauthn` method in that project. Sign in or
    register before enrolling a device. Passwordless device sign-in also requires the project's
    first-factor options (`first_factor`, and `ios_biometric_first_factor` for biometrics).
@@ -352,20 +572,40 @@ strict validation if the entitlement is set to `development`. See Apple's
 
 ## Compatibility and stability
 
-`OryClient` is in alpha and follows [Semantic Versioning](https://semver.org).
+`OryClient` is in alpha.
 
-- **Versions.** Until 1.0, a minor release (`0.1` to `0.2`) may change or remove public API
-  without a deprecation period. A patch release (`0.1.0` to `0.1.1`) contains no breaking
-  changes. [CHANGELOG.md](CHANGELOG.md) lists every breaking change. From 1.0, breaking changes
-  happen only in major releases.
-- **Backend.** `OryClient` works with Ory Network and with self-hosted Ory Kratos from the Ory
-  Enterprise License (OEL). Each release passes its end-to-end tests against the OEL Kratos
-  build from the same source commit. With OEL, run a recent Kratos version. Device
-  authentication is not available in open-source Ory Kratos.
-- **Support for older releases.** Fixes ship in new releases only, so update to the latest
-  version. Every request carries an `Ory-Client` header with the client version, so Ory can
-  see which versions are still in use. A backend change that breaks an older release is
-  announced in the changelog first.
+- **Versions.** Versions are `MAJOR.MINOR.PATCH`, and the same rules apply before and after 1.0.
+  A **patch** (`1.0.0` to `1.0.1`) contains only fixes and is safe to take automatically. A
+  **minor** release (`1.0` to `1.1`) adds features and may change or remove public API, so your
+  code may need changes: read the [changelog](CHANGELOG.md) first. A **major** release needs a
+  migration.
+- **Backend.** `OryClient` works with Ory Network and with self-hosted Ory Kratos from the latest
+  release of the Ory Enterprise License (OEL). Each version of `OryClient` passes its end-to-end
+  tests against the OEL release that is the latest at that time. Device authentication is not
+  available in open-source Ory Kratos.
+- **Support for older releases.** Critical security fixes are also released for the previous
+  minor version. Other fixes ship only in the newest version. Every request carries an
+  `Ory-Client` header with the client version, so Ory can see which versions are still in use.
+  A backend change that breaks an older release is announced in the changelog first.
+
+## Privacy
+
+By default, requests to your project carry an `Ory-Client-Installation-Id` header: a random
+UUID created on first use and kept in a file excluded from backups. It tells Ory whether a request
+comes from a new install. Reinstalling the app or moving to another device gives a new ID, and
+the ID holds nothing about the user or the device. Read it with `OryInstallationID.current()`.
+
+The package's privacy manifest declares the ID as a "Device ID" used for app functionality.
+Declare it in your app's privacy details on the App Store too, or turn it off:
+
+```swift
+let config = OryClientConfiguration(projectURL: projectURL, sendsInstallationID: false)
+```
+
+The manifest also declares the email address and the user ID (the Ory identity ID), linked to
+the user, for app functionality. Declare them in your app's privacy details as well, together
+with every other trait your identity schema defines, such as a name or a phone number: the
+package sends them to Ory too, but it cannot know your schema.
 
 ## License
 

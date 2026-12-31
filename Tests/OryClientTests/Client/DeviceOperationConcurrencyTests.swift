@@ -13,9 +13,9 @@ struct DeviceOperationConcurrencyTests {
 
         func run(_ client: OryClient) async throws {
             switch self {
-            case .enroll: try await client.enrollDevice(name: "iPhone")
-            case .enrollPIN: try await client.enrollDevice(name: "iPhone", protection: .pin("2580"))
-            case .enrollBiometric: try await client.enrollDevice(name: "iPhone", protection: .biometrics)
+            case .enroll: _ = try await client.enrollDevice(name: "iPhone")
+            case .enrollPIN: _ = try await client.enrollDevice(name: "iPhone", protection: .pin("2580"))
+            case .enrollBiometric: _ = try await client.enrollDevice(name: "iPhone", protection: .biometrics)
             case .reset: try await client.resetDevicePIN(newPin: "2580")
             case .remove: try await client.removeDevice()
             case .removeListed:
@@ -264,8 +264,8 @@ struct DeviceOperationConcurrencyTests {
     }
 
     private func expectInProgress(_ error: any Error, sourceLocation: SourceLocation = #_sourceLocation) {
-        guard case OryClientError.deviceAuthenticationOperationInProgress = error else {
-            Issue.record("Expected deviceAuthenticationOperationInProgress, got \(error)", sourceLocation: sourceLocation)
+        guard case OryClientError.deviceAuthentication(.operationInProgress) = error else {
+            Issue.record("Expected deviceAuthentication(.operationInProgress), got \(error)", sourceLocation: sourceLocation)
             return
         }
     }

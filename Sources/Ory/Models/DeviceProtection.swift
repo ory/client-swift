@@ -16,6 +16,9 @@
 /// - Important: New cases are added in minor releases. End a `switch` that lists every case
 ///   with `@unknown default:`, so a new case raises a warning instead of a build error, or use
 ///   `default:` when you handle only some cases.
+///
+/// Printing, interpolating or `dump`-ing a protection leaves out the PIN, as a guard against logging
+/// it by mistake.
 public enum OryDeviceProtection: Sendable, Equatable {
 
     /// Possession of the device only. The key works as a second factor for step-up, never as a
@@ -28,6 +31,11 @@ public enum OryDeviceProtection: Sendable, Equatable {
     /// against ``OryClientConfiguration/pinPolicy`` before enrolling and throws
     /// ``OryClientError/pinPolicyViolation(_:)`` for a PIN that breaks the policy. The
     /// ``OryPINPolicy/default`` policy rejects PINs such as `""`, `"123"`, `"1111"` and `"1234"`.
+    /// An empty PIN is always too short, also when your own policy accepts it.
+    ///
+    /// Pass the PIN as the user typed it. The client reads the decimal digits of every script as
+    /// `0` to `9`, for the policy and for the key, so a PIN enrolled as `٢٥٨٠` also signs in as
+    /// `2580`. All other characters stay as typed.
     case pin(String)
 
     /// Face ID, Touch ID, or Optic ID. The device can sign in passwordlessly after a biometric
@@ -36,6 +44,28 @@ public enum OryDeviceProtection: Sendable, Equatable {
     /// Your app's `Info.plist` must contain an `NSFaceIDUsageDescription` string for the
     /// Face ID prompt to appear.
     case biometrics
+}
+
+extension OryDeviceProtection: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// The name of the case. A PIN reads `pin(<hidden>)`.
+    public var description: String {
+        switch self {
+        case .none: "none"
+        case .pin: "pin(<hidden>)"
+        case .biometrics: "biometrics"
+        }
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror without the PIN, so `dump` and `po` do not show it.
+    public var customMirror: Mirror {
+        Mirror(self, children: [], displayStyle: .enum)
+    }
 }
 
 /// Whether this device has an enrolled key, and how that key verifies its holder.
@@ -71,6 +101,6 @@ public enum OryDeviceEnrollmentState: Sendable, Hashable {
     /// ``OryDeviceEnrollment/deviceEnrollment(for:)``.
     ///
     /// Device sign-in and step-up are not available for the signed-in account, and enrolling
-    /// throws ``OryClientError/deviceAuthenticationEnrolledForAnotherAccount``.
+    /// throws ``OryDeviceAuthenticationError/enrolledForAnotherAccount``.
     case enrolledForAnotherAccount
 }

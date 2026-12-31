@@ -53,7 +53,7 @@ final class PINRecoveryViewModel {
         do {
             try await client.resetDevicePIN(newPin: newPin)
             onRecovered(session)
-        } catch OryClientError.deviceAuthenticationNotEnrolled {
+        } catch OryClientError.deviceAuthentication(.notEnrolled) {
             errorMessage = "This device is no longer set up for PIN sign-in. Set up a PIN again from the two-factor settings."
         } catch OryClientError.secondFactorRequired {
             // Only reachable if the key still counts as a second factor (i.e. it is not actually

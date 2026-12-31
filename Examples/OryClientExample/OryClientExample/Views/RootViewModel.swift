@@ -15,6 +15,7 @@ final class RootViewModel {
     }
 
     private(set) var state: State = .loading
+    private var hasRoutedLaunch = false
 
     /// Shared with the auth coordinator so every flow uses one configured client.
     let client: OryClientProtocol
@@ -23,20 +24,58 @@ final class RootViewModel {
         self.client = client
     }
 
-    /// Reads the stored session once on launch and routes accordingly. A returning user
-    /// with a valid AAL2 session goes straight in; a valid session that still needs a
-    /// second factor is sent to the step-up screen; any failure shows the signed-out
-    /// journey.
+    /// Follows the client's authentication state for as long as the root view is on screen.
+    /// `.task` cancels the loop when the view disappears, which also ends the stream.
     func onTask() async {
+        for await authenticationState in client.authenticationState {
+            await handle(authenticationState)
+        }
+    }
+
+    /// Routes on one authentication state.
+    ///
+    /// `signedOut` always returns to the sign-in journey, wherever the token was cleared: a sign-out,
+    /// or a `currentSession()` call that found the session revoked.
+    ///
+    /// `signedIn` only decides the first screen on launch. While a journey runs, the token is
+    /// stored before the journey ends (recovery stores it before the new password is set), so the
+    /// journey itself reports when it is done through `didAuthenticate(_:)` or `didStoreSession()`.
+    func handle(_ authenticationState: OryAuthenticationState) async {
+        let isLaunch = !hasRoutedLaunch
+        hasRoutedLaunch = true
+        switch authenticationState {
+        case .signedOut:
+            state = .signedOut
+        case .signedIn:
+            if isLaunch {
+                await evaluateSession()
+            }
+        }
+    }
+
+    /// Called by a journey that stored a token without handing over a session the app shows:
+    /// recovery, or a registration that signs in before verification. Evaluates that session,
+    /// including any second-factor requirement.
+    func didStoreSession() async {
         await evaluateSession()
     }
 
-    /// Called by the auth journey once the first factor produces a session. The server
-    /// does not say in the login response whether a second factor is also required (it
-    /// returns an AAL1 session with no hint), so re-check before treating the user as
-    /// fully signed in.
+    /// Called by the auth journey once a sign-in produces a session. The sign-in already told
+    /// the client whether the project wants a second factor, so the root routes on the client's
+    /// state without asking the server again.
     func didAuthenticate(_ session: OrySession) async {
-        await evaluateSession(fallback: session)
+        guard case let .signedIn(signedIn) = await client.currentAuthenticationState else {
+            return
+        }
+        switch signedIn.pendingStep {
+        case .secondFactor:
+            state = .needsSecondFactor
+        case .secondFactorEnrollment, nil:
+            // This example has no enrollment screen; the user adds a second factor in settings.
+            await routeWhileSignedIn(resolveSignedIn(session))
+        @unknown default:
+            await routeWhileSignedIn(resolveSignedIn(session))
+        }
     }
 
     /// Called once the second factor completes, producing an AAL2 session.
@@ -53,34 +92,47 @@ final class RootViewModel {
 
     /// Re-checks the current session with the server and re-routes on the result. Use it to
     /// reflect changes made elsewhere (e.g. after a device PIN reset) or to confirm the session
-    /// is still valid. Unlike ``onTask()`` it does not flash the loading state, so the caller
-    /// can show an inline spinner and stay on screen.
+    /// is still valid. Unlike the launch check it does not flash the loading state, so the caller
+    /// can show an inline spinner and stay on screen. A session that is gone clears the token, and
+    /// the authentication state sends the user to sign-in; a network or server failure says
+    /// nothing about the session, so the user stays in.
     func refreshSession() async {
         do {
-            state = .signedIn(try await client.currentSession())
+            await routeWhileSignedIn(.signedIn(try await client.currentSession()))
         } catch OryClientError.secondFactorRequired {
-            state = .needsSecondFactor
-        } catch {
+            await routeWhileSignedIn(.needsSecondFactor)
+        } catch OryClientError.sessionExpired {
+            // The client clears the rejected token, which signs out through the authentication
+            // state. Route here too, so a token the Keychain failed to delete cannot keep the user in.
             state = .signedOut
+        } catch {
+            return
         }
     }
 
     /// Asks the server what the current session is worth. `secondFactorRequired` means the
     /// token is valid but the project wants a second factor — route to step-up, not to
     /// sign-in.
-    private func evaluateSession(fallback: OrySession? = nil) async {
+    private func evaluateSession() async {
         state = .loading
         do {
-            state = await resolveSignedIn(try await client.currentSession())
+            await routeWhileSignedIn(resolveSignedIn(try await client.currentSession()))
         } catch OryClientError.secondFactorRequired {
-            state = .needsSecondFactor
+            await routeWhileSignedIn(.needsSecondFactor)
         } catch {
-            if let fallback {
-                state = await resolveSignedIn(fallback)
-            } else {
-                state = .signedOut
-            }
+            state = .signedOut
         }
+    }
+
+    /// Routes into a signed-in screen, or to sign-in when a sign-out cleared the token while the
+    /// server answered. Without this check a late answer would re-enter the app after the
+    /// authentication state already returned it to sign-in.
+    private func routeWhileSignedIn(_ signedInState: State) async {
+        guard case .signedIn = await client.currentAuthenticationState else {
+            state = .signedOut
+            return
+        }
+        state = signedInState
     }
 
     /// A valid first-factor session normally enters the app. But when this device's PIN is
@@ -99,25 +151,36 @@ final class RootViewModel {
         return devices.contains { $0.isCurrentDevice && $0.isLocked }
     }
 
-    /// Revokes the session server-side, clears the local token, and returns to the signed-out
-    /// journey. `logout()` always clears locally, so a server failure still signs the user out
-    /// on this device — the example just ignores that error and moves on.
+    /// Revokes the session server-side and clears the local token. `logout()` always clears
+    /// locally, so a server failure still signs the user out on this device, and the
+    /// authentication state returns the app to the sign-in journey. The example ignores the
+    /// server error. When the token itself could not be cleared, the authentication state stays
+    /// signed in, so the root leaves the signed-in screens on its own.
     func signOut() async {
-        try? await client.logout()
-        state = .signedOut
+        do {
+            try await client.logout()
+        } catch OryClientError.storage {
+            state = .signedOut
+        } catch {
+            return
+        }
     }
 }
 
 #if DEBUG
 extension RootViewModel {
-    /// A view-only fixture: `.task` evaluates the session and routes on the configured result.
-    /// Set `lockedCurrentDevice` to route a signed-in session into the PIN recovery step.
+    /// A view-only fixture: `.task` follows the authentication state and routes on the configured
+    /// session. A stored token is assumed unless the session is `notAuthenticated`. Set
+    /// `lockedCurrentDevice` to route a signed-in session into the PIN recovery step.
     static func preview(
         _ currentSession: Result<OrySession, OryClientError>,
         lockedCurrentDevice: Bool = false
     ) -> RootViewModel {
         var client = PreviewOryClient()
         client.currentSessionResult = currentSession
+        if case .failure(.notAuthenticated) = currentSession {
+            client.storedAuthenticationState = .signedOut
+        }
         if lockedCurrentDevice {
             client.enrolledDevicesList = [PreviewData.lockedCurrentDevice()]
         }

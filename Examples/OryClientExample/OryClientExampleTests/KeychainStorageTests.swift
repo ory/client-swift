@@ -56,6 +56,26 @@ struct KeychainStorageTests {
         #expect(accessible == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
     }
 
+    @Test("storing again raises an item with another protection class to the documented one")
+    func updatesRaiseAccessibility() async throws {
+        // Given items written with another class
+        let service = uniqueService()
+        let session = OryKeychainSessionStorage(service: service)
+        let device = OryKeychainDeviceKeyStore(service: service)
+        defer { Task { try? await session.clear(); try? await device.clear() } }
+        for account in ["session_token", "device_key"] {
+            try write(Data("old".utf8), service: service, account: account, accessible: kSecAttrAccessibleAfterFirstUnlock)
+        }
+
+        // When
+        try await session.store(sessionToken: "ory_st_new")
+        try await device.store(OryStoredDeviceKey(clientKeyID: "srv", localKeyID: "apple", userVerification: .pin, identityID: "identity-1"))
+
+        // Then
+        #expect(accessibility(service: service, account: "session_token") == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
+        #expect(accessibility(service: service, account: "device_key") == (kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String))
+    }
+
     // MARK: - Device key
 
     @Test("stores, reads back, and clears a device key")
@@ -96,7 +116,7 @@ struct KeychainStorageTests {
         defer { Task { try? await store.clear() } }
 
         let future = Data(#"""
-        {"schemaVersion":99,"clientKeyID":"srv","localKeyID":"apple","userVerification":"pin"}
+        {"schemaVersion":99,"clientKeyID":"srv","localKeyID":"apple","userVerification":"pin","identityID":"identity-1"}
         """#.utf8)
         try write(future, service: service, account: "device_key")
 
@@ -121,6 +141,102 @@ struct KeychainStorageTests {
         // Clearing one leaves the other intact — signing out must not un-enroll the device.
         try await session.clear()
         #expect(try await device.enrolledKey() != nil)
+    }
+
+    // MARK: - Fresh install
+
+    @Test("a fresh install deletes the old session token, and later launches keep the new one")
+    func freshInstallDeletesSessionToken() async throws {
+        // Given a token left behind by the previous install
+        let service = uniqueService()
+        try write(Data("ory_st_old".utf8), service: service, account: "session_token")
+
+        // When the app starts for the first time
+        let storage = OryKeychainSessionStorage(service: service)
+        defer { Task { try? await storage.clear() } }
+
+        // Then
+        #expect(try await storage.sessionToken() == nil)
+
+        // When the user signs in and the app starts again
+        try await storage.store(sessionToken: "ory_st_new")
+        let nextLaunch = OryKeychainSessionStorage(service: service)
+
+        // Then
+        #expect(try await nextLaunch.sessionToken() == "ory_st_new")
+    }
+
+    @Test("a start that finds UserDefaults empty keeps the session token and the device key")
+    func emptyDefaultsKeepStoredItems() async throws {
+        // Given a signed-in user with an enrolled device
+        let service = uniqueService()
+        let session = OryKeychainSessionStorage(service: service)
+        let device = OryKeychainDeviceKeyStore(service: service)
+        defer { Task { try? await session.clear(); try? await device.clear() } }
+        try await session.store(sessionToken: "ory_st_live")
+        try await device.store(OryStoredDeviceKey(clientKeyID: "srv", localKeyID: "apple", userVerification: .pin, identityID: "identity-1"))
+
+        // When the app starts and UserDefaults has lost the markers
+        for account in ["session_token", "device_key"] {
+            let marker = "\(service).\(account).install-marker"
+            #expect(UserDefaults.standard.bool(forKey: marker))
+            UserDefaults.standard.removeObject(forKey: marker)
+        }
+        let nextSession = OryKeychainSessionStorage(service: service)
+        let nextDevice = OryKeychainDeviceKeyStore(service: service)
+
+        // Then
+        #expect(try await nextSession.sessionToken() == "ory_st_live")
+        #expect(try await nextDevice.enrolledKey()?.clientKeyID == "srv")
+    }
+
+    @Test("a fresh install deletes the keys its old record names, and no other key")
+    func freshInstallDeletesNamedKeys() async throws {
+        // Given a PIN key and a biometric key left behind by the previous install
+        let pin = StaleDeviceKey(service: uniqueService(), userVerification: "pin")
+        let biometric = StaleDeviceKey(service: uniqueService(), userVerification: "platform")
+        // and the PIN key of another project whose store this install already opened
+        let live = StaleDeviceKey(service: uniqueService(), userVerification: "pin")
+        _ = OryKeychainDeviceKeyStore(service: live.service)
+        for key in [pin, biometric, live] {
+            try addKey(tag: key.sealingKeyTag)
+            try addKey(tag: key.bindingTag)
+            try write(Data("biometric set".utf8), service: key.bindingTag, account: "")
+            try write(key.record, service: key.service, account: "device_key")
+        }
+        defer {
+            for key in [pin, biometric, live] {
+                deleteItems(of: key)
+            }
+        }
+
+        // When
+        for key in [pin, biometric, live] {
+            _ = OryKeychainDeviceKeyStore(service: key.service)
+        }
+
+        // Then
+        #expect(accessibility(service: pin.service, account: "device_key") == nil)
+        #expect(!hasKey(tag: pin.sealingKeyTag))
+
+        #expect(accessibility(service: biometric.service, account: "device_key") == nil)
+        #expect(!hasKey(tag: biometric.bindingTag))
+        #expect(accessibility(service: biometric.bindingTag, account: "") == nil)
+
+        #expect(accessibility(service: live.service, account: "device_key") != nil)
+        #expect(hasKey(tag: live.sealingKeyTag))
+        #expect(hasKey(tag: live.bindingTag))
+        #expect(accessibility(service: live.bindingTag, account: "") != nil)
+    }
+
+    @Test("a fresh install deletes an old record that does not decode")
+    func freshInstallDeletesUnreadableRecord() throws {
+        let service = uniqueService()
+        try write(Data("{}".utf8), service: service, account: "device_key")
+
+        _ = OryKeychainDeviceKeyStore(service: service)
+
+        #expect(accessibility(service: service, account: "device_key") == nil)
     }
 
     // MARK: - Project scope
@@ -192,16 +308,72 @@ struct KeychainStorageTests {
         return attributes[kSecAttrAccessible as String] as? String
     }
 
-    private func write(_ data: Data, service: String, account: String) throws {
+    private func write(
+        _ data: Data,
+        service: String,
+        account: String,
+        accessible: CFString = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    ) throws {
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrAccessible as String: accessible,
             kSecUseDataProtectionKeychain as String: true,
         ]
         let status = SecItemAdd(attributes as CFDictionary, nil)
         #expect(status == errSecSuccess, "seeding the Keychain failed with \(status)")
+    }
+
+    private func addKey(tag: String) throws {
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecPrivateKeyAttrs as String: [
+                kSecAttrIsPermanent as String: true,
+                kSecAttrApplicationTag as String: Data(tag.utf8),
+            ] as [String: Any],
+        ]
+        _ = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
+    }
+
+    private func hasKey(tag: String) -> Bool {
+        SecItemCopyMatching(keyQuery(tag: tag) as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func keyQuery(tag: String) -> [String: Any] {
+        [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: Data(tag.utf8)]
+    }
+
+    private func deleteItems(of key: StaleDeviceKey) {
+        SecItemDelete(keyQuery(tag: key.sealingKeyTag) as CFDictionary)
+        SecItemDelete(keyQuery(tag: key.bindingTag) as CFDictionary)
+        for service in [key.service, key.bindingTag] {
+            SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+            ] as CFDictionary)
+        }
+    }
+}
+
+/// A device key record as the client stores it, and the Keychain tags of the keys it names.
+private struct StaleDeviceKey {
+    let service: String
+    let userVerification: String
+    let localKeyID = UUID().uuidString
+    let sealingKeyTag = "com.ory.client.deviceauthn.pin-sealing.\(UUID().uuidString)"
+
+    var bindingTag: String { "com.ory.client.deviceauthn.biometric-binding.\(localKeyID)" }
+
+    var record: Data {
+        let pinSecret = """
+        ,"pinSecret":{"version":1,"salt":"","iv":"","opsLimit":2,"memLimit":1,"sealingKeyTag":"\(sealingKeyTag)","sealed":""}
+        """
+        return Data("""
+        {"schemaVersion":2,"clientKeyID":"srv","localKeyID":"\(localKeyID)","userVerification":"\(userVerification)",\
+        "identityID":"identity-1"\(userVerification == "pin" ? pinSecret : "")}
+        """.utf8)
     }
 }

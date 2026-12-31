@@ -62,6 +62,14 @@ final class DeviceAuthnViewModel {
     /// Reads whether this device already has an enrolled key (and which kind), to pick the
     /// right actions.
     func load() async {
+        // The list comes first: when the account no longer has this device's key, for example
+        // because it was removed on another device, listing forgets it, so the read below offers
+        // enrollment instead of a key that can never sign again.
+        await loadDevices()
+        await loadEnrollment()
+    }
+
+    private func loadEnrollment() async {
         // One read answers "is this device enrolled for this account?" and "with what protection?".
         // A device holds a key for one account at a time, so ask about the signed-in one.
         let enrollment = (try? await client.deviceEnrollment(for: session)) ?? .notEnrolled
@@ -80,7 +88,6 @@ final class DeviceAuthnViewModel {
             isPINEnrolled = false
             isBiometricEnrolled = false
         }
-        await loadDevices()
     }
 
     /// Loads the account's enrolled devices. Best-effort: the screen's own actions stay usable
@@ -119,47 +126,45 @@ final class DeviceAuthnViewModel {
     }
 
     func enroll() async {
-        await run {
-            try await self.client.enrollDevice(name: Self.deviceName)
-            self.isEnrolled = true
-            await self.loadDevices()
-            // Enrolling adds a second factor but leaves the session at AAL1, so step up right
-            // away to reach AAL2 instead of leaving the user below the required level.
-            let authenticated = try await self.client.authenticateWithDevice()
-            self.applySteppedUp(authenticated)
-            self.status = .success("This device is now set up and verified for two-factor authentication.")
-        }
+        await enroll(protection: .none, success: "This device is now set up and verified for two-factor authentication.")
     }
 
     func enrollWithPIN(_ pin: String) async {
-        await run {
-            try await self.client.enrollDevice(name: Self.deviceName, protection: .pin(pin))
-            self.isEnrolled = true
-            self.isPINEnrolled = true
-            await self.loadDevices()
+        await enroll(protection: .pin(pin), success: "This device is set up and verified for two-factor sign-in.")
+    }
 
-            // Enrolling adds a second factor but leaves the session at AAL1, so step up right
-            // away with the PIN just entered — otherwise the user sits at AAL1 until a protected
-            // request 403s.
-            let authenticated = try await self.client.authenticateWithDevice(pin: pin)
-            self.applySteppedUp(authenticated)
-            self.status = .success("This device is set up and verified for two-factor sign-in.")
+    /// Enrolls the device with biometrics (Face ID / Touch ID). `OryClient` asks for biometrics
+    /// once; that confirmation also covers the step-up to AAL2 in the same call.
+    func enrollWithBiometrics() async {
+        await enroll(protection: .biometrics, success: "This device is set up and verified for \(biometryLabel) sign-in.")
+    }
+
+    /// `enrollDevice` also steps the session up to AAL2 with the new key, so the screen shows the
+    /// new level right away. When only that step-up fails, the device is usually still set up, and
+    /// the user can finish with "Verify with this device".
+    private func enroll(protection: OryDeviceProtection, success message: String) async {
+        await run {
+            do {
+                let authenticated = try await self.client.enrollDevice(name: Self.deviceName, protection: protection)
+                self.markEnrolled(protection)
+                await self.loadDevices()
+                self.applySteppedUp(authenticated)
+                self.status = .success(message)
+            } catch let OryClientError.deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying)) {
+                await self.loadDevices()
+                await self.loadEnrollment()
+                let outcome = self.isEnrolled ? "This device is set up. Verify with it to finish." : "This device could not be set up."
+                self.status = .failure("\(outcome) \(underlying.localizedDescription)")
+            }
         }
     }
 
-    /// Enrolls the device with biometrics (Face ID / Touch ID), then steps up right away — like
-    /// PIN enrollment, adding a factor leaves the session at AAL1, so the identity now requires
-    /// AAL2. `OryClient` prompts for biometrics during both calls.
-    func enrollWithBiometrics() async {
-        await run {
-            try await self.client.enrollDevice(name: Self.deviceName, protection: .biometrics)
-            self.isEnrolled = true
-            self.isBiometricEnrolled = true
-            await self.loadDevices()
-
-            let authenticated = try await self.client.authenticateWithDevice()
-            self.applySteppedUp(authenticated)
-            self.status = .success("This device is set up and verified for \(self.biometryLabel) sign-in.")
+    private func markEnrolled(_ protection: OryDeviceProtection) {
+        isEnrolled = true
+        switch protection {
+        case .pin: isPINEnrolled = true
+        case .biometrics: isBiometricEnrolled = true
+        case .none: break
         }
     }
 
@@ -254,6 +259,8 @@ final class DeviceAuthnViewModel {
             // would re-prompt for the password (or the PIN) here rather than sign the user out.
             status = .failure("For your security, please confirm it's you before changing this.")
         } catch {
+            // A failed step-up can forget this device's key.
+            await loadEnrollment()
             status = .failure(error.localizedDescription)
         }
     }

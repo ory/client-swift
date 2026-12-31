@@ -31,8 +31,8 @@ extension LiveFrontendRepository {
                 verification: ContinuationMapper.map(dto.continueWith).verification
             )
         case 400:
-            let dto = try response.decode(OrySDKAPI.RegistrationFlow.self)
-            return .pending(FlowMapper.registration(dto))
+            let dto = try gateway.decodedFlow(response, as: OrySDKAPI.RegistrationFlow.self)
+            return .pending(try rejectingCaptcha(FlowMapper.registration(dto)))
         default:
             throw gateway.error(from: response)
         }

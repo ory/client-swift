@@ -97,7 +97,11 @@ struct LiveDeviceAuthnRepository: DeviceAuthnRepository {
         let dto = try gateway.decoded(response)
         return DeviceKeyListing(
             submitURL: try Self.actionURL(dto.ui.action),
-            keys: Self.extractDeviceKeys(from: dto.ui.nodes)
+            keys: Self.extractDeviceKeys(from: dto.ui.nodes),
+            identityID: dto.identity.id,
+            keyIDs: Self.hiddenValue(named: "deviceauthn_nonce", in: dto.ui.nodes) == nil
+                ? nil
+                : Self.removableKeyIDs(in: dto.ui.nodes)
         )
     }
 
@@ -160,7 +164,11 @@ struct LiveDeviceAuthnRepository: DeviceAuthnRepository {
         let dto = try gateway.decoded(response)
         return DeviceLoginChallenge(
             submitURL: try Self.actionURL(dto.ui.action),
-            nonce: try Self.extractDeviceNonce(from: dto.ui.nodes)
+            nonce: try Self.extractDeviceNonce(from: dto.ui.nodes),
+            firstFactorMethods: DeviceAuthnOptionsMapper.firstFactorMethods(options: Self.hiddenValue(
+                named: DeviceAuthnOptionsMapper.nodeName,
+                in: dto.ui.nodes
+            ))
         )
     }
 
@@ -251,7 +259,28 @@ struct LiveDeviceAuthnRepository: DeviceAuthnRepository {
                 throw OryClientError.unexpectedResponse(underlying: UnderlyingError(error))
             }
         }
-        throw OryClientError.deviceAuthenticationNotEnabled
+        throw OryClientError.deviceAuthentication(.notEnabled)
+    }
+
+    private static func hiddenValue(named name: String, in nodes: [OrySDKAPI.UiNode]) -> String? {
+        for node in nodes {
+            if case let .typeUiNodeInputAttributes(input) = node.attributes, input.name == name,
+               case let .string(value)? = input.value {
+                return value
+            }
+        }
+        return nil
+    }
+
+    /// Each key of the identity has a node that removes it, whose value is the key's id. Read by
+    /// node name, so a key whose label cannot be read is still counted.
+    private static func removableKeyIDs(in nodes: [OrySDKAPI.UiNode]) -> Set<String> {
+        Set(nodes.compactMap { node in
+            guard case let .typeUiNodeInputAttributes(input) = node.attributes, input.name == "deviceauthn_remove",
+                  case let .string(clientKeyID)? = input.value, !clientKeyID.isEmpty
+            else { return nil }
+            return clientKeyID
+        })
     }
 
     /// The server lists each enrolled device key as a node labelled with
@@ -310,7 +339,7 @@ struct LiveDeviceAuthnRepository: DeviceAuthnRepository {
             }
             return SealedPINSecret(enc: enc, ciphertext: ciphertext)
         }
-        throw OryClientError.deviceAuthenticationNotEnabled
+        throw OryClientError.deviceAuthentication(.notEnabled)
     }
 }
 

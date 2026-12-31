@@ -32,17 +32,20 @@ final class BiometricLoginViewModel {
         do {
             let authenticated = try await client.loginWithDevice()
             onSignedIn(authenticated.session)
-        } catch OryClientError.deviceAuthenticationCancelled {
+        } catch OryClientError.deviceAuthentication(.cancelled) {
             // The user dismissed the prompt — no error, let them tap the button to retry.
             errorMessage = nil
-        } catch OryClientError.deviceAuthenticationBiometricsChanged {
+        } catch OryClientError.deviceAuthentication(.biometricsChanged) {
             // A face or fingerprint was added or removed since enrollment, so this key can never
-            // be used again. Forget it locally so the app stops offering biometric sign-in; the
-            // user signs in with their password and can set biometrics up again from settings.
-            try? await client.forgetDevice()
+            // be used again. The client already forgot it, so the app stops offering biometric
+            // sign-in; the user signs in with their password and can set biometrics up again.
             errorMessage = "\(biometryLabel) changed on this device. Sign in with your password, then set up \(biometryLabel) again in settings."
-        } catch OryClientError.deviceAuthenticationNotEnrolled {
+        } catch OryClientError.deviceAuthentication(.notEnrolled) {
             errorMessage = "\(biometryLabel) sign-in isn't set up on this device. Sign in with your password, then enable it in settings."
+        } catch OryClientError.deviceAuthentication(.firstFactorNotAllowed) {
+            // The project does not accept biometric keys without a password, so the client did not
+            // show the prompt. The key still works for step-up after a password sign-in.
+            errorMessage = "This project doesn't allow \(biometryLabel) sign-in without a password. Sign in with your password."
         } catch {
             errorMessage = error.localizedDescription
         }

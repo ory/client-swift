@@ -20,9 +20,7 @@ extension OryClient: OryRecoveryFlow {
 
         switch outcome {
         case let .completed(token, settingsFlowID):
-            if let token {
-                try await storeToken(token)
-            }
+            try await storeToken(token)
             return .success(OryRecoveryResult(settings: settingsFlowID.map(OrySettingsHandle.init(flowID:))))
 
         case let .pending(flow):

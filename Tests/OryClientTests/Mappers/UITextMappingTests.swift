@@ -57,6 +57,18 @@ struct UITextMappingTests {
         #expect(flow.totpSetup?.secret == "JBSWY3DPEHPK3PXP")
     }
 
+    @Test("Given a TOTP setup flow, when it is printed or dumped, then the key and QR code stay out")
+    func totpFlowDescriptions() async throws {
+        let flow = try await repository(Fixture.settingsFlowTOTP).createSettingsFlow(sessionToken: "token")
+        var dumped = ""
+        dump(flow, to: &dumped)
+
+        for text in [String(describing: flow), String(reflecting: flow), "\(flow.nodes)", dumped] {
+            #expect(!text.contains("JBSWY3DPEHPK3PXP"))
+            #expect(!text.contains("iVBORw0KGgo"))
+        }
+    }
+
     @Test("Given a label from the node's meta, when the flow is mapped, then the input's label is that message")
     func metaLabel() async throws {
         let flow = try await repository(Fixture.settingsFlowTOTP).createSettingsFlow(sessionToken: "token")

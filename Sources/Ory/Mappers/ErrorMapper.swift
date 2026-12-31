@@ -61,6 +61,20 @@ enum ErrorMapper {
         return []
     }
 
+    /// Whether the body is Ory's generic error (`{"error": {…}}`) rather than a flow.
+    static func isGenericError(_ data: Data?) -> Bool {
+        guard let data,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return object["error"] is [String: Any]
+    }
+
+    /// The `error.reason` of a generic error body, or `nil`.
+    static func reason(from data: Data?) -> String? {
+        guard let data else { return nil }
+        return (try? JSONDecoder().decode(ReasonBody.self, from: data))?.error?.reason
+    }
+
     /// Parses everything the client needs out of an Ory error body: the machine-readable
     /// `error.id`, the user-facing messages, and the replacement flow id an expired flow names.
     static func envelope(from data: Data?) -> OryErrorEnvelope {
@@ -92,6 +106,16 @@ private struct FlowErrorBody: Decodable {
         let text: String
         let type: String?
         let context: JSONValue?
+    }
+}
+
+/// The `error.reason` of a generic error body, apart from ``GenericErrorBody`` so details the
+/// client cannot read never hide it.
+private struct ReasonBody: Decodable {
+    let error: Inner?
+
+    struct Inner: Decodable {
+        let reason: String?
     }
 }
 
@@ -139,7 +163,7 @@ private struct GenericErrorBody: Decodable {
 private extension OryUIMessage {
     init(body: FlowErrorBody.Message) {
         self.init(
-            id: body.id,
+            id: ID(rawValue: body.id),
             text: body.text,
             kind: body.type.map(OryUIMessage.Kind.init(rawValue:)) ?? .unknown,
             context: MessageMapper.context(body.context)

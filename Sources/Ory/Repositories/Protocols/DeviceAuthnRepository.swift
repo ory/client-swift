@@ -1,9 +1,11 @@
 import Foundation
 
-/// The device-authn challenge for step-up: where to submit and the server nonce to sign.
+/// The device-authn challenge of a login flow: where to submit and the server nonce to sign.
 struct DeviceLoginChallenge: Sendable {
     let submitURL: URL
     let nonce: Data
+    /// The device keys the flow lets sign in without a password; `nil` when the server sends no list.
+    var firstFactorMethods: Set<OryDeviceAuthenticationMethod>? = nil
 }
 
 /// The device-authn enrollment challenge and its submission URL. The enrolled key's
@@ -30,6 +32,18 @@ struct DeviceKeyRecord: Sendable, Equatable {
 struct DeviceKeyListing: Sendable {
     let submitURL: URL
     let keys: [DeviceKeyRecord]
+    /// The identity the settings flow belongs to.
+    let identityID: String
+    /// The id of every key the flow offers to remove, also of a key whose metadata cannot be
+    /// read; `nil` when the flow does not render the device-authn form, so it says nothing about
+    /// which keys exist.
+    let keyIDs: Set<String>?
+
+    /// Whether this is the complete list of the account `key` belongs to, without `key`.
+    func provesRemoval(of key: OryStoredDeviceKey) -> Bool {
+        guard let keyIDs else { return false }
+        return identityID == key.identityID && !keyIDs.contains(key.clientKeyID)
+    }
 }
 
 /// The outcome of a successful device-authn step-up, before token storage happens in the
@@ -58,7 +72,7 @@ protocol DeviceAuthnRepository: Sendable {
 
     /// Creates a native settings flow and returns its nonce and submit URL.
     ///
-    /// - Throws: ``OryClientError/deviceAuthenticationNotEnabled`` when the flow carries
+    /// - Throws: ``OryDeviceAuthenticationError/notEnabled`` when the flow carries
     ///   no device-authn challenge (the method is not enabled for the project).
     func createDeviceEnrollmentChallenge(sessionToken: String) async throws -> DeviceEnrollmentChallenge
 
@@ -77,7 +91,7 @@ protocol DeviceAuthnRepository: Sendable {
 
     /// Creates an AAL2 native login flow and extracts its device-authn challenge.
     ///
-    /// - Throws: ``OryClientError/deviceAuthenticationNotEnabled`` when the flow carries
+    /// - Throws: ``OryDeviceAuthenticationError/notEnabled`` when the flow carries
     ///   no device-authn challenge (the identity has no device credential to step up with).
     func createDeviceLoginChallenge(sessionToken: String) async throws -> DeviceLoginChallenge
 
@@ -114,7 +128,8 @@ protocol DeviceAuthnRepository: Sendable {
     ) async throws -> DevicePINEnrollmentResult
 
     /// Creates a first-factor native login flow for passwordless device login (PIN or
-    /// biometric) — no session token, since the user is not signed in yet.
+    /// biometric) — no session token, since the user is not signed in yet. The challenge
+    /// carries the flow's first-factor list, so the caller can refuse a key before prompting.
     func createDeviceFirstFactorLoginChallenge() async throws -> DeviceLoginChallenge
 
     /// Submits a passwordless first-factor login with the device signature. A PIN key passes

@@ -121,6 +121,37 @@ struct OryFlowMethodsTests {
         #expect(flow.totpUnlinkAction == nil)
     }
 
+    @Test("A QR code that is not a base64 data URL gives no setup")
+    func totpSetupWithoutDataURL() throws {
+        // Given TOTP nodes whose image is a plain URL
+        let qr = try #require(URL(string: "https://example.com/qr.png"))
+        let flow = OryFlow(id: "f", kind: .settings, nodes: [
+            OryNode(id: "totp_qr", group: .totp, content: .image(url: qr)),
+            OryNode(id: "totp_secret_key", group: .totp, content: .text(OryUIMessage(id: 1050006, text: "SECRET", kind: .info))),
+        ])
+
+        // Then there is nothing to show
+        #expect(flow.totpSetup == nil)
+    }
+
+    @Test("Printing or dumping a TOTP setup shows only the QR code size")
+    func totpSetupDescriptions() {
+        // Given a setup
+        let setup = OryTOTPSetup(qrCodePNG: Data([1, 2]), secret: "JBSWY3DPEHPK3PXP")
+
+        // When it is described in every way a log line can
+        var dumped = ""
+        dump(setup, to: &dumped)
+        let descriptions = [String(describing: setup), String(reflecting: setup), "\(setup)", dumped]
+
+        // Then none of them contains the secret
+        for text in descriptions {
+            #expect(!text.contains("JBSWY3DPEHPK3PXP"), "\(text)")
+        }
+        #expect(String(describing: setup) == "OryTOTPSetup(qrCodePNG: 2 bytes)")
+        #expect(Mirror(reflecting: setup).children.map { $0.value as? String } == ["2 bytes"])
+    }
+
     @Test("A linked authenticator offers the unlink action instead of a setup")
     func totpLinked() {
         let flow = OryFlow(id: "f", kind: .settings, actions: [
@@ -129,6 +160,16 @@ struct OryFlowMethodsTests {
 
         #expect(flow.totpSetup == nil)
         #expect(flow.totpUnlinkAction?.name == .totpUnlink)
+    }
+
+    @Test("previousStepAction is also the back button of a one-time-code registration step")
+    func previousStepFromCode() {
+        // Given the code step of a two-step registration, which goes back with screen=credential-selection
+        let back = OryInputField(name: .screen, kind: .submit, value: "credential-selection", group: .profile)
+        let codeStep = OryFlow(id: "f", kind: .registration, actions: [action("code", group: .code), back])
+
+        // Then it is the step's way back
+        #expect(codeStep.previousStepAction == back)
     }
 
     @Test("previousStepAction is the back button of a two-step registration")

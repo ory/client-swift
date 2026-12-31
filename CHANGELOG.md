@@ -1,13 +1,253 @@
 # Changelog
 
-All notable changes to `OryClient` are documented in this file. The package follows
-[Semantic Versioning](https://semver.org). Until 1.0, a minor release may contain breaking
-changes.
+All notable changes to `OryClient` are documented in this file. Versions are
+`MAJOR.MINOR.PATCH`. A patch contains only fixes. A minor release may contain breaking changes.
 
 The release workflow publishes the section whose heading matches the released version as the
 GitHub release notes, so every release needs a `## <version>` section here before it runs.
 
 ## Unreleased
+
+## 0.4.0
+
+This release supports recovery in which the user picks the address to send the code to, which new
+Ory Network projects use. Read the breaking changes before you update: a self-hosted server with
+another origin than `projectURL` stops working, and so does an `http` project URL that is not local.
+The compiler does not warn you about either. The security fixes send passwords and codes only to the
+origin of `projectURL`, and leave private values out when an app prints a model.
+
+It also fixes a bug that all earlier versions have. An app that iOS started in the background after
+a restart, before the first unlock, could lose the session token and the device key, so the user had
+to sign in and enroll the device again.
+
+### Breaking changes
+
+- With a self-hosted server whose `serve.public.base_url` has another origin (scheme, host and port)
+  than `projectURL`, sign-in, registration, recovery and verification now fail; give both the same
+  origin. The client sends request bodies only to the origin of `projectURL`. A submit whose flow
+  names another origin throws `OryClientError.unexpectedResponse` and is not sent. A redirect that
+  would repeat the body on another origin is not followed and throws `OryClientError.server` with the
+  status of the redirect, such as 307. Ory Network projects need no change.
+- `projectURL` must use `https`. `http` works only for `localhost`, `127.0.0.1` and `[::1]`; with any
+  other URL every request throws `OryClientError.unexpectedResponse` and is not sent. If your app
+  reaches a development server by its address in the network, give that server `https`.
+- A PIN is the same PIN on every keyboard. The client reads the decimal digits of every script as
+  `0` to `9`, so `٢٥٨٠` is `2580`, also for your PIN policy. A PIN that was set with the digits of
+  another script stops working, as if the user forgot it: let the user sign in another way and set a
+  new one with `resetDevicePIN(newPin:)`. By default that call needs another second factor, or a key
+  that too many wrong PINs locked. Otherwise it throws `OryClientError.secondFactorRequired`.
+- The package needs Xcode 26 (Swift 6.2) or later. `swift-certificates` is updated to 1.23.1 and
+  `swift-sodium` to 0.12.0; an app that also uses one of them must use the same version.
+- `enrollDevice(name:protection:)` also raises the session to AAL2 with the new key and returns
+  the `OryAuthenticatedSession`; the upgraded token replaces the stored one. Drop the
+  `authenticateWithDevice(pin:)` call apps made right after enrolling. With `.biometrics` the
+  user confirms biometrics once, during enrollment, instead of twice. A session that already has
+  AAL2 is returned as it is. `OryClientStub.setEnrollDeviceResult(_:)` now takes a
+  `Result<OryAuthenticatedSession, OryClientError>`, and the stub's default result is
+  `.failure(.notAuthenticated)`.
+- The eleven `OryClientError.deviceAuthentication…` cases are grouped under
+  `OryClientError.deviceAuthentication(OryDeviceAuthenticationError)`. Replace
+  `catch OryClientError.deviceAuthenticationCancelled` with
+  `catch OryClientError.deviceAuthentication(.cancelled)`, and likewise for `.unavailable`,
+  `.operationInProgress`, `.notEnabled`, `.notEnrolled`, `.enrolledForAnotherAccount`,
+  `.failed(underlying:)`, `.biometricsUnavailable`, `.biometricsChanged`, `.invalidPIN` and
+  `.pinRequired`.
+- Cancelling the task that awaits a client call throws `CancellationError` instead of
+  `OryClientError.network` with `URLError.cancelled`.
+- `OryUIMessage.id` is an `OryUIMessage.ID` instead of an `Int`. Comparing with an integer
+  literal (`message.id == 4_000_006`) still compiles; read the number with `id.rawValue`.
+- `OrySessionManagement` requires `authenticationState` and `currentAuthenticationState`.
+  Hand-written conformances of `OryClientProtocol` must implement them; `OryClientStub` does.
+- `OrySettingsResult.init` takes `changedMethod:` after `identity:`. Only tests and previews that
+  create a result need to add it.
+
+### Added
+
+- Recovery in which the user chooses the recovery address, which new Ory Network projects use:
+  `OryFlow.recoveryAddressActions` lists the masked addresses to send the code to, as buttons to
+  press. `resendCodeAction` also finds the "Resend code" button of these flows, and
+  `previousStepAction` their "Back" button. `OryFieldName.recoveryAddress`,
+  `recoverySelectAddress` and `recoveryConfirmAddress` name their fields, and
+  `OryUIMessage.ID.recoveryCodeSentToMaskedAddress` (1060004) the message that a code was sent.
+  Covered by E2E tests. Recovery without the choice works as before.
+- `authenticationState: AsyncStream<OryAuthenticationState>` reports whether a session token is
+  stored: the current state first, then every change. Sign-in, registration, recovery and device
+  sign-in send `.signedIn`; `logout()` and a session the server rejects send `.signedOut`.
+  `currentAuthenticationState` reads the latest value once. `OryClientStub(authenticationState:)`
+  and `setAuthenticationState(_:)` drive both in tests.
+- `.signedIn(OrySignedInState)` tells what the client learned is still missing:
+  `pendingStep` (`.secondFactor`, or `.secondFactorEnrollment` with the settings flow the server
+  named) and `isDevicePINLocked`. The client learns them from responses it already receives: a
+  sign-in session without an identity, the second-factor errors of `currentSession()`, settings
+  flows and `enrolledDevices()`, and the device list. It sends one session check of its own only
+  when a sign-in falls short of the assurance level without naming the missing step. The token is
+  stored first with `.secondFactor`, and the check's answer applies only while that token is still
+  stored; if the check fails, the step stays `.secondFactor`.
+- Backup codes (lookup secrets). `OryFlow.lookupSecrets` lists the codes a settings flow shows,
+  as `OryLookupSecret` values with the code, or with `usedAt` once it was used.
+  `lookupSecretRegenerateAction`, `lookupSecretConfirmAction`, `lookupSecretRevealAction` and
+  `lookupSecretDisableAction` are the settings buttons that create, save, show and turn off the
+  codes. `OryFieldName.lookupSecret` is the field for signing in with a code in a second-factor
+  login flow. Printing a code leaves its value out.
+- `OryInputField.maxLength` and `OryInputField.inputMode` tell how long a one-time code is and whether
+  it has only digits (`.numeric`) or also letters (`.text`). Show a keyboard with letters for `.text`:
+  such a code cannot be typed on a number pad.
+- Localization into the 83 languages Ory Elements ships. `OryUIMessage.localizedText` returns a
+  message from Ory in the app's language, with its context filled in (dates, lists and field
+  names), and falls back to the English `text` for a message the client does not know.
+  `localizedDescription` of `OryClientError` and the default biometric prompt messages are
+  translated too. The client uses the language the app runs in, never a device language the app
+  does not support, unless the app sets `CFBundleAllowMixedLocalizations`.
+- `continueExpiredLoginFlow(replacementFlowID:options:)`, and the same call for registration,
+  verification, recovery and settings, returns the flow to show after
+  `OryClientError.flowExpired(replacementFlowID:)`: the replacement the server prepared, or a new
+  flow with your options when there is none you can use. A login replacement that lost
+  `OryLoginFlowOptions.refresh` is not used. It works on `OryClientStub` and on your own fakes
+  without changes.
+- `OrySettingsResult.changedMethod` tells which section of the account settings a submit changed, for
+  example `.password` or `.profile`. After account recovery, `.password` means the user set a new
+  password, so recovery is complete.
+- `OryFlow.requiresCaptcha` reports a flow the project protects with a captcha, and a login,
+  registration, recovery or verification submit that Ory rejects for a missing captcha throws
+  `OryClientError.captchaRequired` instead of returning the same flow as `.pending` again.
+  OryClient cannot show a captcha, so these projects cannot be used natively.
+- `OryClientConfiguration(pinnedPublicKeys:)` accepts only servers with one of the given public keys
+  in their certificate chain. Any other server gets no request, and the call throws
+  `OryClientError.network` with the new `OryCertificatePinningError`. Nothing is pinned by default.
+  With pins the project URL must use `https`, also on `localhost`.
+  Read "Certificate pinning" in the README first: a wrong pin locks everybody out.
+- `OryClientConfiguration(requestTimeout:)` sets how many seconds a request may go without new data
+  from the server. The default stays 60. Keep it above 30, because a submit can wait that long for
+  your project's web hooks.
+- `OryClientError.deviceAuthentication(.keyNotRegistered)` and
+  `.deviceAuthentication(.reenrollmentRequired)`: step-up names why Ory rejected this device's key.
+  `.keyNotRegistered` means the signed-in account does not have it, for example because it was
+  removed on another device; `.reenrollmentRequired` means Ory no longer accepts it (enrolled before
+  user verification, or relaxed attestation that expired or was turned off). Before, both were
+  `OryClientError.server`. The client forgets a key that can never sign again, so
+  `deviceEnrollment()` reports `.notEnrolled`. After `.keyNotRegistered` the key stays when Ory does
+  not show the account's device list before the second factor, because it may belong to another
+  account.
+- `OryClientError.deviceAuthentication(.firstFactorNotAllowed)`: `loginWithDevice(pin:)` creates its
+  login flow first and throws it, before it unlocks the PIN or shows the biometric prompt, when the
+  flow's list of device keys that may sign in without a password leaves out this key's kind, for
+  example a biometric key while the project does not allow biometric keys as a first factor.
+  Before, the user confirmed Face ID or entered the PIN and Ory rejected the sign-in as an invalid
+  signature or, on the PIN path, as `.invalidPIN`. Nothing is sent and the key stays enrolled for
+  step-up. A server that sends no list keeps the earlier behavior.
+- `OryClientError.deviceAuthentication(.stepUpAfterEnrollmentFailed(underlying:))`: the device was
+  enrolled, but the step-up with the new key failed. While `deviceEnrollment()` returns
+  `.enrolled(_:)`, retry only the step-up with `authenticateWithDevice(pin:)`.
+- `enrolledDevices()` forgets this device's key when the signed-in account no longer lists it, so
+  `deviceEnrollment()` reports `.notEnrolled` instead of a key that fails on every use. A failed
+  listing, another account's list and a key enrolled while the list loads are left alone.
+- `OryUIMessage.ID` constants for the message ids apps check most: `invalidCredentials`,
+  `captchaFailed`, the invalid-code messages of login, recovery and verification, and the
+  code-sent messages.
+- Every request to the project carries an `Ory-Client-Installation-Id` header with a random
+  UUID of the app install, so Ory can tell requests from a new install apart. Reinstalling the
+  app or moving to another device gives a new ID. Read it with `OryInstallationID.current()`;
+  turn it off with `OryClientConfiguration(sendsInstallationID: false)`. Declare it as a
+  "Device ID" in your app's privacy details.
+- The package ships a privacy manifest (`PrivacyInfo.xcprivacy`) that declares the email
+  address, the user ID, the installation ID and the package's use of `UserDefaults`. Declare
+  the other traits of your identity schema in your app's privacy details yourself.
+
+### Fixed
+
+- An app that iOS starts in the background after a restart, before the first unlock, keeps the
+  session token and the device key. This happens for example to an app with a Live Activity. Versions
+  0.1.0 to 0.3.0 could take such a start for a new install and delete both, so the user was signed
+  out and the device no longer enrolled. The client now also marks an install with a file that it can
+  see before the first unlock, and deletes what an earlier install left only when it can read it.
+- Session token reads and writes run one at a time across every client in the process, not
+  only within one client. Two clients that share a stored token can no longer clear or overwrite
+  a token the other stored in between.
+- `logout()` clears the stored token also when reading it fails. It still throws
+  `OryClientError.storage`, because the session was not revoked and may still be valid on the server.
+  Before, the token stayed on the device.
+- `logout()` throws `OryClientError.unexpectedResponse` when the server answers with another success
+  status than 204, for example after a redirect. Before, it reported a logout although the session
+  was not revoked.
+- `logout()` treats a 403 as "already signed out" only when it is Ory's answer for an unknown
+  token. A 403 from a proxy in front of Ory is thrown as `OryClientError.server` after the local
+  token is cleared, because the session may still be valid on the server.
+- PIN sign-in and step-up forget this device's key when its PIN material can no longer be
+  opened (its Secure Enclave sealing key is gone or the unwrap fails). They still throw
+  `.deviceAuthentication(.notEnrolled)`, and `deviceEnrollment()` now reports `.notEnrolled` instead
+  of a PIN key that can never sign in, so an app offers enrollment again. An unwrap that can
+  succeed later, such as on a locked device, throws `.deviceAuthentication(.failed)` and keeps the
+  key. A wrong PIN is still only judged by the server.
+- Biometric sign-in and step-up forget this device's key and its biometric binding when the faces
+  or fingerprints on the device changed. They still throw
+  `.deviceAuthentication(.biometricsChanged)`, and `deviceEnrollment()` now reports `.notEnrolled`
+  instead of a key that can never sign in again, so apps no longer call `forgetDevice()` first.
+  The credential stays in `enrolledDevices()` until it is removed.
+- A device key whose App Attest key is gone, as after restoring a backup on another device, throws
+  `.deviceAuthentication(.notEnrolled)` when it signs instead of `.deviceAuthentication(.failed)`
+  on every attempt. The client forgets the key, so `deviceEnrollment()` reports `.notEnrolled` and
+  the app offers enrollment again. An App Attest service that is temporarily unavailable throws
+  `OryClientError.network`, so the app can offer a retry. A custom `OryDeviceKeyAuthenticator`
+  throws `.deviceAuthentication(.notEnrolled)` from `generateAssertion` only for a key that can
+  never sign again; `RelaxedDeviceKeyAuthenticator` does so for a key it no longer stores.
+- `loginWithDevice(pin:)` and `authenticateWithDevice(pin:)` treat an empty PIN like `nil`: when they
+  need the PIN, they throw `OryClientError.deviceAuthentication(.pinRequired)` and submit no sign-in.
+  Before, Ory counted it as a wrong PIN. `OryPINPolicy.violation(for:)` finds an empty PIN too short,
+  also when your own policy accepts it.
+- Decoding an `OryStoredDeviceKey` in a format the client does not know throws instead of returning
+  a key it would misread, and a PIN sealed with a recipe it does not know reads as
+  `.deviceAuthentication(.notEnrolled)`. This can happen after an app downgrade. In a custom
+  `OryDeviceKeyStore`, return `nil` from `enrolledKey()` when decoding fails, so the user can
+  enroll again.
+- Pressing `OryFlow.resendCodeAction` sends the `code` field empty, whatever the values hold.
+  When a link in a verification email was opened, the server prefills the code, and a flow
+  loaded again with that code sent the old code with the resend, so no new code went out. Pass
+  the form's values; there is no need to press the button with `makeValues()` any more.
+- When a second-factor or re-authentication code step lists several addresses, "Resend code"
+  sends the code to the address the user chose. Kratos sends one hidden `identifier` input per
+  address with the chosen one first; the client submitted the last one and now submits the first,
+  as a browser does.
+- `OryFlow.previousStepAction` also returns the back button of the one-time-code step of a two-step
+  registration, which goes back to the methods.
+- `submitSettingsFlow` reports `.success` only for the submit that saved a change. A settings flow
+  keeps Ory's `success` state after its first saved change, so showing or creating backup codes
+  in a flow fetched again with `getSettingsFlow(id:)` returned `.success` and lost the codes; it
+  now returns `.pending` with them.
+- A submit that Ory answers with a generic error instead of the flow, such as
+  `session_already_available` when a second-factor flow is submitted after the session already
+  reached that level, throws `OryClientError.server` with the error id. Before, it threw
+  `unexpectedResponse`. This applies to login, registration, settings, verification and recovery.
+- Sending a code, a new code or "Back" again in a recovery flow that was already completed returns
+  `.pending` with Ory's message instead of a recovery without a session.
+- A recovery address is sent without the spaces around it, as email addresses are.
+
+### Security
+
+- Passwords, codes and every other request body go only to the origin (scheme, host and port) of
+  `projectURL`, as requests with a session token already did. See "Breaking changes" for self-hosted
+  servers.
+- `projectURL` must use `https`, except for `localhost`. See "Breaking changes".
+- `OryTOTPSetup` leaves its `secret` out of `description`, `debugDescription` and `dump`, so
+  printing a setup does not write the authenticator key to logs.
+- `OryUIMessage` shows only its `id` and `kind` in `description`, `debugDescription` and `dump`.
+  `text` and `context` are left out, because they can contain the authenticator key, a backup code or
+  the address the user entered. If you search your logs for the English text of a message, search for
+  its id instead, or log `text` yourself. `OryNodeContent.image` leaves out the contents of a `data:`
+  URL, because the TOTP QR code encodes the key.
+- Printing or `dump`-ing the other models does not write private values to logs either. The
+  descriptions leave out the values in `OryFormValues`, `OryInputField.value`,
+  `OryFlow.submittedIdentifier` and the hidden values of a flow, such as the CSRF token, the traits
+  of an `OryIdentity`, `OryVerificationHandle.address`, the PIN in `OryDeviceProtection.pin(_:)` and
+  the sealed bytes of `OryProtectedPINSecret`. This includes the sessions, results and errors that
+  contain them. Names, kinds and ids stay, and the properties still return the values.
+- The client does not store responses in the HTTP cache of the app. Ory forbids caching them, and now
+  they also stay off the disk when a proxy or a server drops that header.
+- After a reinstall the client also deletes the PIN sealing key and the biometric binding key of the
+  previous install from the Keychain, not only the record that names them.
+- Storing a session token or a device key over an item with another Keychain protection class gives
+  the item the documented class. Before, an update kept the old one.
+- `usingInsecurePINSealingForTests()` from `OryTestDoubles` logs a fault when it is called outside a
+  test, also in a release build. Link `OryTestDoubles` to test targets only.
 
 ## 0.3.0
 

@@ -35,6 +35,11 @@ public struct NormalizedProjectRevisionThirdPartyProvider: Sendable, Codable, Ha
         case automatic = "automatic"
         case unknownDefaultOpenApi = "unknown_default_open_api"
     }
+    public enum UpdateTokensOnLogin: String, Sendable, Codable, CaseIterable, CaseIterableDefaultsLast {
+        case never = "never"
+        case automatic = "automatic"
+        case unknownDefaultOpenApi = "unknown_default_open_api"
+    }
     /** AAL2ACRValues lists upstream OIDC `acr` claim values that should elevate the resulting Kratos session to AAL2. Empty means the upstream `acr` claim is ignored when deciding session AAL. */
     public var aal2AcrValues: [String]?
     /** AAL2AMRValues lists upstream OIDC `amr` claim values that should elevate the resulting Kratos session to AAL2 when any of them appears in the upstream `amr` array. Empty means the upstream `amr` claim is ignored when deciding session AAL. */
@@ -89,10 +94,12 @@ public struct NormalizedProjectRevisionThirdPartyProvider: Sendable, Codable, Ha
     public var tokenUrl: String?
     /** UpdateIdentityOnLogin controls whether the identity is updated from OIDC claims on each login.  Possible values are \"never\" (default) and \"automatic\". never UpdateIdentityOnLoginNever disables identity updates on login (default). automatic UpdateIdentityOnLoginAutomatic re-runs the Jsonnet claims mapper on every login and updates the identity's traits and metadata automatically. */
     public var updateIdentityOnLogin: UpdateIdentityOnLogin?
+    /** UpdateTokensOnLogin controls whether the upstream OAuth2 tokens stored for the identity are replaced on each login.  Possible values are \"never\" (default) and \"automatic\". never UpdateTokensOnLoginNever keeps the upstream tokens stored when the provider was linked (default). automatic UpdateTokensOnLoginAutomatic replaces the stored upstream tokens on every OIDC login. */
+    public var updateTokensOnLogin: UpdateTokensOnLogin?
     /** Last Time Project's Revision was Updated */
     public var updatedAt: Date?
 
-    public init(aal2AcrValues: [String]? = nil, aal2AmrValues: [String]? = nil, accountLinkingMode: AccountLinkingMode? = nil, additionalIdTokenAudiences: [String]? = nil, applePrivateKey: String? = nil, applePrivateKeyId: String? = nil, appleTeamId: String? = nil, authUrl: String? = nil, azureTenant: String? = nil, claimsSource: String? = nil, clientId: String? = nil, clientSecret: String? = nil, createdAt: Date? = nil, fedcmConfigUrl: String? = nil, frontChannelLogout: Bool? = nil, id: String? = nil, issuerUrl: String? = nil, label: String? = nil, mapperUrl: String? = nil, netIdTokenOriginHeader: String? = nil, organizationId: String? = nil, pkce: Pkce? = nil, projectRevisionId: String? = nil, provider: String? = nil, providerId: String? = nil, proxyOidcRedirectUrl: String? = nil, requestedClaims: JSONValue? = nil, scope: [String]? = nil, state: State? = nil, subjectSource: String? = nil, tokenUrl: String? = nil, updateIdentityOnLogin: UpdateIdentityOnLogin? = nil, updatedAt: Date? = nil) {
+    public init(aal2AcrValues: [String]? = nil, aal2AmrValues: [String]? = nil, accountLinkingMode: AccountLinkingMode? = nil, additionalIdTokenAudiences: [String]? = nil, applePrivateKey: String? = nil, applePrivateKeyId: String? = nil, appleTeamId: String? = nil, authUrl: String? = nil, azureTenant: String? = nil, claimsSource: String? = nil, clientId: String? = nil, clientSecret: String? = nil, createdAt: Date? = nil, fedcmConfigUrl: String? = nil, frontChannelLogout: Bool? = nil, id: String? = nil, issuerUrl: String? = nil, label: String? = nil, mapperUrl: String? = nil, netIdTokenOriginHeader: String? = nil, organizationId: String? = nil, pkce: Pkce? = nil, projectRevisionId: String? = nil, provider: String? = nil, providerId: String? = nil, proxyOidcRedirectUrl: String? = nil, requestedClaims: JSONValue? = nil, scope: [String]? = nil, state: State? = nil, subjectSource: String? = nil, tokenUrl: String? = nil, updateIdentityOnLogin: UpdateIdentityOnLogin? = nil, updateTokensOnLogin: UpdateTokensOnLogin? = nil, updatedAt: Date? = nil) {
         self.aal2AcrValues = aal2AcrValues
         self.aal2AmrValues = aal2AmrValues
         self.accountLinkingMode = accountLinkingMode
@@ -125,6 +132,7 @@ public struct NormalizedProjectRevisionThirdPartyProvider: Sendable, Codable, Ha
         self.subjectSource = subjectSource
         self.tokenUrl = tokenUrl
         self.updateIdentityOnLogin = updateIdentityOnLogin
+        self.updateTokensOnLogin = updateTokensOnLogin
         self.updatedAt = updatedAt
     }
 
@@ -161,6 +169,7 @@ public struct NormalizedProjectRevisionThirdPartyProvider: Sendable, Codable, Ha
         case subjectSource = "subject_source"
         case tokenUrl = "token_url"
         case updateIdentityOnLogin = "update_identity_on_login"
+        case updateTokensOnLogin = "update_tokens_on_login"
         case updatedAt = "updated_at"
     }
 
@@ -200,6 +209,7 @@ public struct NormalizedProjectRevisionThirdPartyProvider: Sendable, Codable, Ha
         try container.encodeIfPresent(subjectSource, forKey: .subjectSource)
         try container.encodeIfPresent(tokenUrl, forKey: .tokenUrl)
         try container.encodeIfPresent(updateIdentityOnLogin, forKey: .updateIdentityOnLogin)
+        try container.encodeIfPresent(updateTokensOnLogin, forKey: .updateTokensOnLogin)
         try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
     }
 }
@@ -214,6 +224,7 @@ extension OrySDKAPI.NormalizedProjectRevisionThirdPartyProvider: UnknownCaseChec
         if pkce == .unknownDefaultOpenApi { return true }
         if state == .unknownDefaultOpenApi { return true }
         if updateIdentityOnLogin == .unknownDefaultOpenApi { return true }
+        if updateTokensOnLogin == .unknownDefaultOpenApi { return true }
         return false
     }
 }

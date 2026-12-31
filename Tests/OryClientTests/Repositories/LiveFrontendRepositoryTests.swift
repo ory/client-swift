@@ -53,6 +53,30 @@ struct LiveFrontendRepositoryTests {
         }
     }
 
+    @Test(
+        "revokeSession accepts only 204, so a redirect that ends in a page is not a completed logout",
+        arguments: ["<html>Sign in</html>", ""]
+    )
+    func revokeSessionOtherSuccess(body: String) async throws {
+        // Given a 200 from a server that did not revoke the session
+        let (dataSource, _) = makeDataSource(data: Data(body.utf8), status: 200)
+
+        // When / Then
+        await #expect {
+            try await dataSource.revokeSession(sessionToken: "tok")
+        } throws: { error in
+            guard case OryClientError.unexpectedResponse = error else { return false }
+            return true
+        }
+    }
+
+    @Test("revokeSession completes on a 204")
+    func revokeSession204() async throws {
+        let (dataSource, _) = makeDataSource(data: Data(), status: 204)
+
+        try await dataSource.revokeSession(sessionToken: "tok")
+    }
+
     @Test("revokeSession maps a 403 without an id to sessionExpired")
     func revokeSessionUnknownToken() async throws {
         // Given the body native logout returns for a token the server does not know
@@ -67,6 +91,34 @@ struct LiveFrontendRepositoryTests {
             Issue.record("expected to throw")
         } catch let error as OryClientError {
             #expect(error.isSessionExpired)
+        }
+    }
+
+    @Test("revokeSession keeps a proxy's 403 as a server error, so the app learns the session may be valid")
+    func revokeSessionForbiddenByProxy() async throws {
+        let (dataSource, _) = makeDataSource(data: Data("<html>Forbidden</html>".utf8), status: 403)
+
+        do {
+            try await dataSource.revokeSession(sessionToken: "tok")
+            Issue.record("expected to throw")
+        } catch let error as OryClientError {
+            #expect(error.serverStatus == 403)
+        }
+    }
+
+    @Test("revokeSession keeps a proxy's JSON 403 as a server error")
+    func revokeSessionJSONForbiddenByProxy() async throws {
+        // Given an Ory Oathkeeper denial: an Ory error body, but not native logout's answer
+        let body = Data(#"""
+        {"error":{"code":403,"status":"Forbidden","message":"Access credentials are not sufficient to access this resource"}}
+        """#.utf8)
+        let (dataSource, _) = makeDataSource(data: body, status: 403)
+
+        do {
+            try await dataSource.revokeSession(sessionToken: "tok")
+            Issue.record("expected to throw")
+        } catch let error as OryClientError {
+            #expect(error.serverStatus == 403)
         }
     }
 
@@ -95,11 +147,15 @@ struct LiveFrontendRepositoryTests {
 
         // Then identifier and password are renderable inputs
         #expect(flow.id == "login-1")
-        let inputNames = flow.nodes.compactMap { node -> OryFieldName? in
-            if case let .input(field) = node.content { return field.name } else { return nil }
+        let inputs = flow.nodes.compactMap { node -> OryInputField? in
+            if case let .input(field) = node.content { return field } else { return nil }
         }
+        let inputNames = inputs.map(\.name)
         #expect(inputNames.contains(.identifier))
         #expect(inputNames.contains(.password))
+
+        // And neither has a length or an input mode, which Ory does not send for them
+        #expect(inputs.allSatisfy { $0.maxLength == nil && $0.inputMode == nil })
 
         // And the hidden csrf token is not rendered, but the submit is offered as an action
         #expect(!inputNames.contains(.csrfToken))
@@ -137,6 +193,8 @@ struct LiveFrontendRepositoryTests {
         #expect(node.group == OryNodeGroup(rawValue: "future_method"))
         #expect(field.kind == OryInputField.Kind(rawValue: "future_input_type"))
         #expect(field.autocomplete == OryInputField.Autocomplete(rawValue: "future-hint"))
+        #expect(field.inputMode == OryInputField.InputMode(rawValue: "future-mode"))
+        #expect(field.maxLength == nil)
         #expect(flow.messages.map(\.kind) == [OryUIMessage.Kind(rawValue: "future_message_type")])
     }
 
@@ -212,12 +270,18 @@ struct LiveFrontendRepositoryTests {
         #expect(continuation.settings == OrySettingsHandle(flowID: "settings-11"))
     }
 
-    @Test("submitRecovery renders the replacement flow a retry error points to")
-    func submitRecoveryRetry() async throws {
+    @Test(
+        "submitRecovery renders the replacement flow a retry error points to",
+        arguments: [
+            (Fixture.recoveryFlow, OryFlowState.chooseMethod),
+            (Fixture.recoveryV2AwaitingAddress, .recoveryAwaitingAddress),
+        ]
+    )
+    func submitRecoveryRetry(replacement: Data, state: OryFlowState) async throws {
         // Given a submission the server rejects with a new recovery flow
         let network = MockHTTPClient(responses: [
             (400, Fixture.errorRecoveryRetry),
-            (200, Fixture.recoveryFlow),
+            (200, replacement),
         ])
         let dataSource = LiveFrontendRepository(gateway: FrontendGateway(client: network))
 
@@ -230,6 +294,7 @@ struct LiveFrontendRepositoryTests {
             return
         }
         #expect(flow.kind == .recovery)
+        #expect(flow.state == state)
         let request = await network.lastRequest
         #expect(request?.url.absoluteString == "https://example.com/self-service/recovery/flows?id=recovery-2")
     }
@@ -286,6 +351,87 @@ struct LiveFrontendRepositoryTests {
             return
         }
         #expect(flow.id == "login-1")
+    }
+
+    @Test("Given a flow with only non-renderable captcha nodes, when it is mapped, then it requires a captcha and renders none")
+    func captchaFlowRequiresCaptcha() async throws {
+        // Given
+        let (captchaSource, _) = makeDataSource(data: Fixture.loginFlowCaptchaFailed, status: 200)
+        let (plainSource, _) = makeDataSource(data: Fixture.loginFlow, status: 200)
+
+        // When
+        let captchaFlow = try await captchaSource.getLoginFlow(id: "login-captcha")
+        let plainFlow = try await plainSource.getLoginFlow(id: "login-1")
+
+        // Then
+        #expect(captchaFlow.requiresCaptcha)
+        #expect(!captchaFlow.nodes.contains { $0.group == .captcha })
+        #expect(!captchaFlow.actions.contains { $0.group == .captcha })
+        #expect(!plainFlow.requiresCaptcha)
+    }
+
+    @Test("Given a captcha-protected login, when the submit is rejected with message 4000038, then it throws captchaRequired")
+    func submitLoginCaptchaRejected() async throws {
+        // Given
+        let (dataSource, _) = makeDataSource(data: Fixture.loginFlowCaptchaFailed, status: 400)
+
+        // When / Then
+        await #expect(throws: OryClientError.captchaRequired) {
+            _ = try await dataSource.submitLogin(url: URL(string: "https://example.com/login")!, fields: [:], sessionToken: nil)
+        }
+    }
+
+    @Test("Given a captcha-protected flow, when a submit is rejected with message 4000038, then every flow kind throws captchaRequired")
+    func submitCaptchaRejectedOnEveryFlow() async throws {
+        let submitURL = URL(string: "https://example.com/submit")!
+
+        await #expect(throws: OryClientError.captchaRequired) {
+            _ = try await makeDataSource(data: Self.captchaRejected(Fixture.registrationFlow), status: 400).0
+                .submitRegistration(url: submitURL, fields: [:], sessionToken: nil)
+        }
+        await #expect(throws: OryClientError.captchaRequired) {
+            _ = try await makeDataSource(data: Self.captchaRejected(Fixture.recoveryFlow), status: 400).0
+                .submitRecovery(url: submitURL, fields: [:])
+        }
+        await #expect(throws: OryClientError.captchaRequired) {
+            _ = try await makeDataSource(data: Self.captchaRejected(Fixture.verificationFlow), status: 400).0
+                .submitVerification(url: submitURL, fields: [:])
+        }
+    }
+
+    @Test("Given a captcha-protected login, when a submit fails another validation, then it stays pending")
+    func submitLoginCaptchaFlowOtherValidation() async throws {
+        // Given
+        let invalidCredentials = Self.replacingMessages(
+            of: Fixture.loginFlowCaptchaFailed,
+            with: [["id": 4_000_006, "text": "The provided credentials are invalid.", "type": "error"]]
+        )
+        let (dataSource, _) = makeDataSource(data: invalidCredentials, status: 400)
+
+        // When
+        let outcome = try await dataSource.submitLogin(url: URL(string: "https://example.com/login")!, fields: [:], sessionToken: nil)
+
+        // Then
+        guard case let .pending(flow) = outcome else {
+            Issue.record("expected pending, got \(outcome)")
+            return
+        }
+        #expect(flow.requiresCaptcha)
+        #expect(flow.messages.map(\.id) == [.invalidCredentials])
+    }
+
+    /// The flow Kratos returns with HTTP 400 when a submit carries no solved captcha.
+    private static func captchaRejected(_ flow: Data) -> Data {
+        replacingMessages(of: flow, with: [["id": 4_000_038, "text": "Captcha verification failed, please try again.", "type": "error"]])
+    }
+
+    private static func replacingMessages(of flow: Data, with messages: [[String: Any]]) -> Data {
+        guard var object = (try? JSONSerialization.jsonObject(with: flow)) as? [String: Any],
+              var ui = object["ui"] as? [String: Any]
+        else { return flow }
+        ui["messages"] = messages
+        object["ui"] = ui
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? flow
     }
 
     @Test("createRegistrationFlow renders trait and password fields, hides hidden fields")
@@ -525,6 +671,22 @@ struct LiveFrontendRepositoryTests {
         #expect(settingsFlowID == "settings-77")
     }
 
+    @Test("submitRecovery stays pending when a completed flow is submitted again without a new session")
+    func submitRecoveryCompletedFlowAgain() async throws {
+        // Given the answer to "Resend code" on a flow the user already completed
+        let (dataSource, _) = makeDataSource(data: Fixture.recoveryV2CompletedResubmitted, status: 200)
+
+        // When it is submitted
+        let outcome = try await dataSource.submitRecovery(url: URL(string: "https://example.com/r")!, fields: [:])
+
+        // Then the server's error is shown instead of a recovery without a session
+        guard case let .pending(flow) = outcome else {
+            Issue.record("expected pending, got \(outcome)")
+            return
+        }
+        #expect(flow.messages.map(\.id) == [.recoveryCodeInvalidOrAlreadyUsed])
+    }
+
     @Test("submitRecovery returns pending on 400 (validation)")
     func submitRecovery400() async throws {
         let (dataSource, _) = makeDataSource(data: Fixture.recoveryFlow, status: 400)
@@ -593,6 +755,25 @@ struct LiveFrontendRepositoryTests {
         #expect(verification == nil)
     }
 
+    @Test("submitSettings returns pending for a reused flow that shows backup codes again")
+    func submitSettingsReusedFlow() async throws {
+        // Given a flow that saved an earlier change, so it keeps the success state, answering a regenerate
+        let body = String(decoding: Fixture.settingsFlowLookupSecrets, as: UTF8.self)
+            .replacingOccurrences(of: #""state": "show_form""#, with: #""state": "success""#)
+        #expect(body.contains(#""state": "success""#))
+        let (dataSource, _) = makeDataSource(data: Data(body.utf8), status: 200)
+
+        // When
+        let outcome = try await dataSource.submitSettings(url: URL(string: "https://example.com/s")!, fields: [:], sessionToken: "tok")
+
+        // Then the codes come back to render instead of being reported as saved
+        guard case let .pending(flow) = outcome else {
+            Issue.record("expected pending, got \(outcome)")
+            return
+        }
+        #expect(!flow.lookupSecrets.isEmpty)
+    }
+
     @Test("submitSettings returns pending on 400 (validation)")
     func submitSettings400() async throws {
         let (dataSource, _) = makeDataSource(data: Fixture.settingsFlow, status: 400)
@@ -619,6 +800,94 @@ struct LiveFrontendRepositoryTests {
             return
         }
         #expect(flow.messages.contains { $0.text == "The password is too short." })
+    }
+
+    // MARK: - A generic error in place of the flow
+
+    /// What Kratos answers, for example, when an AAL2 flow is submitted after the session already reached AAL2.
+    private static let alreadySignedIn = Data(#"{"error":{"id":"session_already_available","message":"A valid session was detected."}}"#.utf8)
+
+    private static func expectServerError(_ submit: () async throws -> Void) async {
+        do {
+            try await submit()
+            Issue.record("expected the submit to throw")
+        } catch let OryClientError.server(status, id, messages) {
+            #expect(status == 400)
+            #expect(id == .sessionAlreadyAvailable)
+            #expect(messages.map(\.text) == ["A valid session was detected."])
+        } catch {
+            Issue.record("expected a server error, got \(error)")
+        }
+    }
+
+    @Test("submitLogin throws a generic 400 error as a server error with its id")
+    func submitLoginGenericError() async {
+        let (dataSource, _) = makeDataSource(data: Self.alreadySignedIn, status: 400)
+
+        await Self.expectServerError {
+            _ = try await dataSource.submitLogin(url: URL(string: "https://example.com/l")!, fields: [:], sessionToken: "tok")
+        }
+    }
+
+    @Test("submitRegistration throws a generic 400 error as a server error with its id")
+    func submitRegistrationGenericError() async {
+        let (dataSource, _) = makeDataSource(data: Self.alreadySignedIn, status: 400)
+
+        await Self.expectServerError {
+            _ = try await dataSource.submitRegistration(url: URL(string: "https://example.com/r")!, fields: [:], sessionToken: nil)
+        }
+    }
+
+    @Test("submitSettings throws a generic 400 error as a server error with its id")
+    func submitSettingsGenericError() async {
+        let (dataSource, _) = makeDataSource(data: Self.alreadySignedIn, status: 400)
+
+        await Self.expectServerError {
+            _ = try await dataSource.submitSettings(url: URL(string: "https://example.com/s")!, fields: [:], sessionToken: "tok")
+        }
+    }
+
+    @Test("submitVerification throws a generic 400 error as a server error with its id")
+    func submitVerificationGenericError() async {
+        let (dataSource, _) = makeDataSource(data: Self.alreadySignedIn, status: 400)
+
+        await Self.expectServerError {
+            _ = try await dataSource.submitVerification(url: URL(string: "https://example.com/v")!, fields: [:])
+        }
+    }
+
+    @Test("submitRecovery throws a generic 400 error without a replacement flow as a server error")
+    func submitRecoveryGenericError() async {
+        let (dataSource, _) = makeDataSource(data: Self.alreadySignedIn, status: 400)
+
+        await Self.expectServerError {
+            _ = try await dataSource.submitRecovery(url: URL(string: "https://example.com/rc")!, fields: [:])
+        }
+    }
+
+    @Test("getSettingsFlow maps a missing second factor to secondFactorRequired")
+    func getSettingsFlowSecondFactor() async throws {
+        // A recovery session is AAL1; a project that requires the highest level for settings refuses it.
+        let (dataSource, _) = makeDataSource(data: Fixture.errorSessionAAL2Required, status: 403)
+
+        do {
+            _ = try await dataSource.getSettingsFlow(id: "settings-1", sessionToken: "tok")
+            Issue.record("expected getSettingsFlow to throw")
+        } catch let error as OryClientError {
+            #expect(error.isSecondFactorRequired)
+        }
+    }
+
+    @Test("submitSettings maps a missing second factor to secondFactorRequired")
+    func submitSettingsSecondFactor() async throws {
+        let (dataSource, _) = makeDataSource(data: Fixture.errorSessionAAL2Required, status: 403)
+
+        do {
+            _ = try await dataSource.submitSettings(url: URL(string: "https://example.com/s")!, fields: [:], sessionToken: "tok")
+            Issue.record("expected submitSettings to throw")
+        } catch let error as OryClientError {
+            #expect(error.isSecondFactorRequired)
+        }
     }
 
     @Test("submitSettings maps a privileged-session demand to reauthenticationRequired")

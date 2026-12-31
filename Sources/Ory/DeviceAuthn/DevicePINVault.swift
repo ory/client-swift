@@ -1,5 +1,6 @@
 import CommonCrypto
 import CryptoKit
+import CryptoTokenKit
 import Foundation
 import Security
 import Sodium
@@ -11,7 +12,12 @@ import Sodium
 /// The inner AES-CTR layer is **deliberately unauthenticated**: a wrong PIN must yield
 /// plausible garbage, never a locally detectable failure, so the Kratos server stays the
 /// only PIN oracle and every wrong guess spends one of the key's `pin_max_attempts`.
+///
+/// Printing, interpolating or `dump`-ing it shows only the format version, never the sealed bytes.
 public struct OryProtectedPINSecret: Sendable, Codable, Equatable {
+    /// The recipe ``DevicePINVault`` seals with and can unlock.
+    static let currentVersion = 1
+
     /// Format version of this recipe.
     let version: Int
     /// Argon2id salt — fresh on every seal.
@@ -28,6 +34,43 @@ public struct OryProtectedPINSecret: Sendable, Codable, Equatable {
     let sealingKeyTag: String
     /// `ECIES(SE key, AES-CTR(pinKey, pin_secret))`.
     let sealed: Data
+}
+
+extension OryProtectedPINSecret {
+
+    /// Reads PIN material that this or an earlier version of the client stored.
+    ///
+    /// - Throws: A `DecodingError` when a required value is missing.
+    public init(from decoder: any Decoder) throws {
+        // An unknown version is left to `DevicePINVault.unlock`, so the client still learns which
+        // sealing key to delete. A property added later is read with `decodeIfPresent`.
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        salt = try container.decode(Data.self, forKey: .salt)
+        iv = try container.decode(Data.self, forKey: .iv)
+        opsLimit = try container.decode(Int.self, forKey: .opsLimit)
+        memLimit = try container.decode(Int.self, forKey: .memLimit)
+        sealingKeyTag = try container.decode(String.self, forKey: .sealingKeyTag)
+        sealed = try container.decode(Data.self, forKey: .sealed)
+    }
+}
+
+extension OryProtectedPINSecret: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+
+    /// The format version only, for example `OryProtectedPINSecret(version: 1)`.
+    public var description: String {
+        "OryProtectedPINSecret(version: \(version))"
+    }
+
+    /// The same as ``description``.
+    public var debugDescription: String {
+        description
+    }
+
+    /// A mirror with the format version only, so `dump` and `po` do not show the sealed bytes.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["version": version], displayStyle: .struct)
+    }
 }
 
 /// An ephemeral X25519 transport key pair the device generates per PIN enrollment. The
@@ -120,7 +163,7 @@ struct DevicePINVault: Sendable {
                 authenticating: Data(clientKeyID.utf8)
             )
         } catch {
-            throw OryClientError.deviceAuthenticationFailed(underlying: UnderlyingError(error))
+            throw OryClientError.deviceAuthentication(.failed(underlying: UnderlyingError(error)))
         }
     }
 
@@ -150,7 +193,7 @@ struct DevicePINVault: Sendable {
         let sealed = try wrap(Data(inner), tag: tag)
 
         return OryProtectedPINSecret(
-            version: 1,
+            version: OryProtectedPINSecret.currentVersion,
             salt: salt,
             iv: iv,
             opsLimit: opsLimit,
@@ -168,18 +211,22 @@ struct DevicePINVault: Sendable {
     /// key's `pin_max_attempts` counter and locking the key at the limit. The client must
     /// never validate the PIN locally; the server is the only PIN oracle.
     ///
-    /// A missing sealing key or an undecryptable blob is structural, independent of the
-    /// PIN, and surfaces as ``OryClientError/deviceAuthenticationNotEnrolled``: the PIN
-    /// material is unusable and the user must enroll the PIN again.
+    /// An unknown recipe version, a missing sealing key or an undecryptable blob is structural,
+    /// independent of the PIN, and surfaces as ``OryDeviceAuthenticationError/notEnrolled``: the
+    /// PIN material is unusable and the user must enroll the PIN again. An unwrap that a later
+    /// attempt can get past, such as on a locked device, throws
+    /// ``OryDeviceAuthenticationError/failed(underlying:)`` instead.
     func unlock(_ protected: OryProtectedPINSecret, pin: inout [UInt8]) throws -> [UInt8] {
         defer { Self.zeroize(&pin) }
 
-        guard let sealingKey = try sealingKeyProvider.key(tag: protected.sealingKeyTag) else {
-            throw OryClientError.deviceAuthenticationNotEnrolled
+        guard protected.version == OryProtectedPINSecret.currentVersion,
+              let sealingKey = try sealingKeyProvider.key(tag: protected.sealingKeyTag)
+        else {
+            throw OryClientError.deviceAuthentication(.notEnrolled)
         }
         var unwrapError: Unmanaged<CFError>?
         guard let inner = SecKeyCreateDecryptedData(sealingKey, Self.sealingAlgorithm, protected.sealed as CFData, &unwrapError) as Data? else {
-            throw OryClientError.deviceAuthenticationNotEnrolled
+            throw Self.unwrapFailure(unwrapError?.takeRetainedValue())
         }
 
         var pinKey = try Self.deriveKey(
@@ -191,6 +238,29 @@ struct DevicePINVault: Sendable {
         defer { Self.zeroize(&pinKey) }
 
         return try Self.aesCTR(key: pinKey, iv: protected.iv, data: Array(inner))
+    }
+
+    /// Maps a failed Secure Enclave unwrap to the client error. A locked device or a busy
+    /// Secure Enclave can succeed on a later attempt, so only other failures mean the PIN
+    /// material is unusable.
+    static func unwrapFailure(_ error: CFError?) -> OryClientError {
+        guard let error, isTransientUnwrapFailure(error) else {
+            return .deviceAuthentication(.notEnrolled)
+        }
+        return .deviceAuthentication(.failed(underlying: UnderlyingError(error)))
+    }
+
+    private static func isTransientUnwrapFailure(_ error: CFError) -> Bool {
+        let domain = CFErrorGetDomain(error) as String
+        let code = CFErrorGetCode(error)
+        switch domain {
+        case NSOSStatusErrorDomain:
+            return code == Int(errSecInteractionNotAllowed) || code == Int(errSecNotAvailable)
+        case TKErrorDomain:
+            return ![TKError.Code.corruptedData, .objectNotFound, .badParameter].map(\.rawValue).contains(code)
+        default:
+            return false
+        }
     }
 
     /// Removes the Secure Enclave sealing key behind `protected`, once the material it
@@ -227,7 +297,7 @@ struct DevicePINVault: Sendable {
             memLimit: memLimit,
             alg: .Argon2ID13
         ) else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: PINVaultError.keyDerivationFailed)
+            throw OryClientError.deviceAuthentication(.failed(underlying: PINVaultError.keyDerivationFailed))
         }
         return key
     }
@@ -238,7 +308,7 @@ struct DevicePINVault: Sendable {
     /// (not private) so tests can pin it to the NIST SP 800-38A vectors.
     static func aesCTR(key: [UInt8], iv: Data, data: [UInt8]) throws -> [UInt8] {
         guard iv.count == kCCBlockSizeAES128 else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: PINVaultError.malformedProtectedSecret)
+            throw OryClientError.deviceAuthentication(.failed(underlying: PINVaultError.malformedProtectedSecret))
         }
 
         var cryptor: CCCryptorRef?
@@ -261,7 +331,7 @@ struct DevicePINVault: Sendable {
             }
         }
         guard createStatus == kCCSuccess, let cryptor else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: PINVaultError.cipherFailed(status: Int(createStatus)))
+            throw OryClientError.deviceAuthentication(.failed(underlying: PINVaultError.cipherFailed(status: Int(createStatus))))
         }
         defer { CCCryptorRelease(cryptor) }
 
@@ -280,7 +350,7 @@ struct DevicePINVault: Sendable {
             }
         }
         guard updateStatus == kCCSuccess, moved == data.count else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: PINVaultError.cipherFailed(status: Int(updateStatus)))
+            throw OryClientError.deviceAuthentication(.failed(underlying: PINVaultError.cipherFailed(status: Int(updateStatus))))
         }
         return output
     }
@@ -290,13 +360,13 @@ struct DevicePINVault: Sendable {
     private func wrap(_ plaintext: Data, tag: String) throws -> Data {
         let key = try sealingKeyProvider.createKey(tag: tag)
         guard let publicKey = SecKeyCopyPublicKey(key) else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: PINVaultError.sealingKeyUnusable)
+            throw OryClientError.deviceAuthentication(.failed(underlying: PINVaultError.sealingKeyUnusable))
         }
         var error: Unmanaged<CFError>?
         guard let sealed = SecKeyCreateEncryptedData(publicKey, Self.sealingAlgorithm, plaintext as CFData, &error) as Data? else {
             // The freshly created key is unusable; do not leave it behind.
             sealingKeyProvider.deleteKey(tag: tag)
-            throw OryClientError.deviceAuthenticationFailed(underlying: UnderlyingError(error!.takeRetainedValue() as Error))
+            throw OryClientError.deviceAuthentication(.failed(underlying: UnderlyingError(error!.takeRetainedValue() as Error)))
         }
         return sealed
     }
@@ -306,7 +376,7 @@ struct DevicePINVault: Sendable {
     private static func randomBytes(count: Int) throws -> Data {
         var bytes = [UInt8](repeating: 0, count: count)
         guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
-            throw OryClientError.deviceAuthenticationFailed(underlying: PINVaultError.randomBytesFailed)
+            throw OryClientError.deviceAuthentication(.failed(underlying: PINVaultError.randomBytesFailed))
         }
         return Data(bytes)
     }
